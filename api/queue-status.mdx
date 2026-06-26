@@ -1,0 +1,173 @@
+---
+title: "QueueStatus and QueueType — Queue Introspection Types"
+sidebarTitle: "QueueStatus"
+description: "Reference for QueueStatus and QueueType returned by queue_status(). Requires the management feature. Shows size, processing, failed counts, and queue type."
+---
+
+`QueueStatus` is returned by `BroccoliQueue::queue_status()` when the `management` feature is enabled, providing a detailed snapshot of a queue's current state. Use it to monitor queue health, track message backlogs, and implement queue-aware application logic.
+
+## Enabling the Management Feature
+
+Add the `management` feature to your `Cargo.toml`:
+
+```toml
+broccoli_queue = { version = "0.4.6", features = ["redis", "management"] }
+```
+
+## QueueStatus Struct
+
+```rust
+pub struct QueueStatus {
+    pub name: String,
+    pub queue_type: QueueType,
+    pub size: usize,
+    pub processing: usize,
+    pub failed: usize,
+    pub disambiguator_count: Option<usize>,
+}
+```
+
+### Fields
+
+<ResponseField name="name" type="String">
+  The name of the queue. This is typically the topic name you published to or consumed from.
+</ResponseField>
+
+<ResponseField name="queue_type" type="QueueType">
+  The type of queue (Main, Processing, Failed, or Fairness). Indicates which internal queue this status represents.
+</ResponseField>
+
+<ResponseField name="size" type="usize">
+  Number of messages waiting to be consumed from this queue. For the main queue, this is the backlog of unprocessed messages.
+</ResponseField>
+
+<ResponseField name="processing" type="usize">
+  Number of messages currently being processed. Messages move here from the main queue when consumed and remain until acknowledged or rejected.
+</ResponseField>
+
+<ResponseField name="failed" type="usize">
+  Number of messages that exceeded the retry limit. These messages have been moved to the failed queue and require manual intervention or replay.
+</ResponseField>
+
+<ResponseField name="disambiguator_count" type="Option<usize>">
+  For fairness queues only: the number of active fairness sub-queues (unique disambiguators). `None` for non-fairness queues.
+</ResponseField>
+
+## QueueType Enum
+
+```rust
+pub enum QueueType {
+    Failed,
+    Processing,
+    Main,
+    Fairness,
+}
+```
+
+- **Main**: The primary queue holding messages ready for consumption
+- **Processing**: Messages currently being processed (checked out but not yet ack'd)
+- **Failed**: Messages that exceeded retry attempts
+- **Fairness**: A fairness queue with multiple sub-queues per disambiguator
+
+## Basic Usage Example
+
+```rust
+use broccoli_queue::queue::BroccoliQueue;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Task {
+    id: String,
+    name: String,
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let queue = BroccoliQueue::builder("redis://localhost:6379").build().await?;
+    
+    // Publish some messages
+    for i in 0..100 {
+        queue.publish(
+            "tasks",
+            None,
+            &Task {
+                id: i.to_string(),
+                name: format!("Task {}", i),
+            },
+            None,
+        ).await?;
+    }
+    
+    // Check queue status
+    let status = queue.queue_status("tasks".to_string(), None).await?;
+    
+    println!("Queue: {}", status.name);
+    println!("Type: {:?}", status.queue_type);
+    println!("Messages waiting: {}", status.size);
+    println!("Messages processing: {}", status.processing);
+    println!("Messages failed: {}", status.failed);
+    
+    Ok(())
+}
+```
+
+## Monitoring with Fairness Queues
+
+When using fairness queues, `disambiguator_count` shows how many distinct fairness keys are active:
+
+```rust
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let queue = BroccoliQueue::builder("redis://localhost:6379").build().await?;
+    
+    // Publish messages with different fairness keys
+    for customer_id in ["cust_1", "cust_2", "cust_3"] {
+        for i in 0..10 {
+            queue.publish(
+                "orders",
+                Some(customer_id.to_string()),  // fairness key
+                &format!("Order {}", i),
+                None,
+            ).await?;
+        }
+    }
+    
+    // Check fairness queue status
+    let status = queue.queue_status("orders".to_string(), None).await?;
+    
+    println!("Active fairness sub-queues: {:?}", status.disambiguator_count);
+    // Output: Active fairness sub-queues: Some(3)
+    
+    Ok(())
+}
+```
+
+## Queue Status in Health Checks
+
+Use queue status to implement application health checks:
+
+```rust
+async fn check_queue_health(
+    queue: &BroccoliQueue,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let status = queue.queue_status("critical_tasks".to_string(), None).await?;
+    
+    if status.size > 10000 {
+        eprintln!("⚠️  High backlog: {} messages waiting", status.size);
+    }
+    
+    if status.failed > 100 {
+        eprintln!("⚠️  Many failures: {} messages failed", status.failed);
+    }
+    
+    if status.processing > 1000 {
+        eprintln!("⚠️  High concurrency: {} messages processing", status.processing);
+    }
+    
+    Ok(())
+}
+```
+
+<Warning>
+The `queue_status()` method requires the `management` feature to be enabled. If you try to call it without the feature, compilation will fail. Ensure you have added `"management"` to the features list in your `Cargo.toml`.
+</Warning>

@@ -1,0 +1,279 @@
+---
+title: "Error Handling and Message Recovery in Broccoli"
+sidebarTitle: "Error Handling"
+description: "Handle message failures with BroccoliError variants, RetryStrategy configuration, failed queues, and custom on_error callbacks in Broccoli."
+---
+
+Broccoli uses a comprehensive error model with specific error types for different failure scenarios. Messages that fail processing can be automatically retried according to your `RetryStrategy`, and custom error handlers allow you to respond to failures.
+
+## BroccoliError Variants
+
+All Broccoli operations return `BroccoliError` with the following variants:
+
+<Tabs>
+<Tab title="Connection & Broker">
+
+**`Broker(String)`** — Connection pool errors, broker initialization failures, and general broker operation errors.
+
+**`BrokerNonIdempotentOp(String)`** — Concurrent operation conflicts (SurrealDB only). Indicates that multiple parallel reads conflicted. Typically not retriable.
+
+**`BrokerNonIdempotentRetriableOp(String)`** — Retriable concurrent write conflicts (SurrealDB only). The operation can be retried automatically.
+
+**`ConnectionTimeout(u32)`** — Connection timed out after the specified number of retry attempts.
+
+</Tab>
+<Tab title="Message Operations">
+
+**`Publish(String)`** — Message publishing failed (serialization, broker-side errors).
+
+**`Consume(String)`** — Message consumption failed (deserialization, broker errors).
+
+**`Acknowledge(String)`** — Message acknowledgment failed (message already acknowledged, not found).
+
+**`Reject(String)`** — Message rejection failed (message already processed or not in processing queue).
+
+**`Cancel(String)`** — Message cancellation failed.
+
+**`GetMessagePosition(String)`** — Failed to retrieve the message position/location in the queue.
+
+</Tab>
+<Tab title="Serialization">
+
+**`Serialization(serde_json::Error)`** — JSON serialization or deserialization error. Typically indicates that your message type doesn't match the stored format.
+
+</Tab>
+<Tab title="Broker-Specific">
+
+**`Redis(redis::RedisError)`** — Redis-specific errors (only with `redis` feature). Network issues, protocol errors, invalid commands.
+
+**`SurrealDB(surrealdb::Error)`** — SurrealDB-specific errors (only with `surrealdb` feature). Database connection, query, or transaction errors.
+
+</Tab>
+<Tab title="Other">
+
+**`Job(String)`** — Job/message processing errors.
+
+**`QueueStatus(String)`** — Errors retrieving queue status (requires `management` feature).
+
+**`NotImplemented`** — The requested feature is not available for this broker (e.g., message position for RabbitMQ).
+
+</Tab>
+</Tabs>
+
+## Matching on Error Variants
+
+Handle specific errors with pattern matching:
+
+```rust
+use broccoli_queue::error::BroccoliError;
+
+match queue.publish("jobs", None, &message, None).await {
+    Ok(result) => println!("Published: {}", result.task_id),
+    Err(BroccoliError::Broker(e)) => {
+        eprintln!("Connection issue: {}", e);
+        // Retry or alert
+    }
+    Err(BroccoliError::Serialization(e)) => {
+        eprintln!("Message format mismatch: {}", e);
+        // Check message type compatibility
+    }
+    Err(e) => {
+        eprintln!("Unexpected error: {}", e);
+    }
+}
+```
+
+## Retry Strategy Configuration
+
+Configure automatic retry behavior when building the queue:
+
+```rust
+use broccoli_queue::queue::{BroccoliQueue, RetryStrategy};
+
+let strategy = RetryStrategy::new()
+    .with_attempts(3)  // Retry up to 3 times
+    .retry_failed(true);  // Re-queue failed messages
+
+let queue = BroccoliQueue::builder("redis://localhost:6379")
+    .failed_message_retry_strategy(strategy)
+    .build()
+    .await?;
+```
+
+Or use defaults:
+
+```rust
+let queue = BroccoliQueue::builder("redis://localhost:6379")
+    .failed_message_retry_strategy(RetryStrategy::default())
+    .build()
+    .await?;
+```
+
+The default strategy retries up to 3 times with retries enabled.
+
+## Message Retry Flow
+
+When a consumer handler returns an error:
+
+1. The message is rejected from the processing queue
+2. The attempt counter increments
+3. If `attempts < max_attempts`, the message is re-queued to the main topic queue
+4. If `attempts >= max_attempts`, the message is moved to the failed queue (`{topic}_failed`)
+
+Monitoring the failed queue is critical for production systems:
+
+```rust
+// Check how many messages failed
+let sizes = queue.size("jobs_failed").await?;
+println!("Failed messages: {:?}", sizes);
+```
+
+## Cancelling Specific Messages
+
+Remove a message from the queue by ID:
+
+```rust
+let task_id = "some-uuid";
+queue.cancel("jobs", task_id.to_string()).await?;
+```
+
+This is useful for:
+- Cancelling duplicate messages
+- Stopping messages that are no longer needed
+- Cleanup operations
+
+## Error Handling in Processors
+
+Use error handlers to log, track, or respond to failures:
+
+```rust
+use broccoli_queue::queue::ConsumeOptionsBuilder;
+use broccoli_queue::brokers::broker::BrokerMessage;
+use broccoli_queue::error::BroccoliError;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct JobPayload {
+    id: String,
+    task: String,
+}
+
+async fn process_job(msg: BrokerMessage<JobPayload>) -> Result<(), BroccoliError> {
+    // Simulate work
+    if msg.payload.id == "bad-job" {
+        return Err(BroccoliError::Job("Processing failed".to_string()));
+    }
+    Ok(())
+}
+
+async fn on_error(
+    msg: BrokerMessage<JobPayload>,
+    error: BroccoliError,
+) -> Result<(), BroccoliError> {
+    eprintln!("Failed to process {}: {}", msg.payload.id, error);
+    eprintln!("Attempts: {}", msg.attempts);
+    
+    // Custom logic: send alert, update metrics, etc.
+    // This runs AFTER the message is rejected and potentially re-queued
+    
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let queue = BroccoliQueue::builder("redis://localhost:6379")
+        .failed_message_retry_strategy(Default::default())
+        .build()
+        .await?;
+
+    queue.process_messages_with_handlers(
+        "jobs",
+        Some(4),
+        Some(ConsumeOptionsBuilder::new().build()),
+        process_job,
+        |msg, _result| async {
+            println!("Success: {}", msg.payload.id);
+            Ok(())
+        },
+        on_error,
+    ).await?;
+
+    Ok(())
+}
+```
+
+## Failed Queue Monitoring
+
+Messages that exhaust all retry attempts are moved to the failed queue. Monitor these separately:
+
+```rust
+// Periodically check failed queues
+let failed_sizes = queue.size("jobs_failed").await?;
+if !failed_sizes.is_empty() {
+    for (queue_name, count) in failed_sizes {
+        if count > 0 {
+            println!("Warning: {} failed messages in {}", count, queue_name);
+        }
+    }
+}
+
+// Manually consume and inspect failed messages
+let failed_msg = queue.consume::<JobPayload>("jobs_failed", None).await?;
+eprintln!("Failed message: {:?}", failed_msg.payload);
+eprintln!("Attempts: {}", failed_msg.attempts);
+
+// Acknowledge to remove it
+queue.acknowledge("jobs_failed", failed_msg).await?;
+```
+
+<Tip>
+Set up a separate monitoring task that periodically checks failed queues and alerts your team. Implement a "dead letter handler" that inspects failed messages and decides whether to requeue them, discard them, or escalate to operations.
+</Tip>
+
+## Handling Specific Failure Modes
+
+<Info>
+Different errors require different recovery strategies:
+
+- **Transient errors** (network, timeouts): Use automatic retries
+- **Invalid data**: Log and move to dead letter without retry
+- **Broker unavailable**: Wait and retry the entire batch
+- **Message format mismatch**: Alert developer and skip
+
+Use `process_messages_with_handlers` to implement custom retry logic in the `on_error` callback.
+</Info>
+
+## Error Propagation in Async Contexts
+
+When using `process_messages` with handler_ack set to false for long-running tasks:
+
+```rust
+let options = ConsumeOptionsBuilder::new()
+    .handler_ack(false)
+    .build();
+
+queue.process_messages(
+    "jobs",
+    Some(4),
+    Some(options),
+    |msg| async move {
+        // Handler returns immediately
+        // Errors here are logged but don't reject the message
+        tokio::spawn(async move {
+            match do_long_work(&msg).await {
+                Ok(_) => {
+                    // Manually acknowledge in spawned task
+                    // (requires passing queue handle)
+                }
+                Err(e) => {
+                    eprintln!("Long work failed: {}", e);
+                    // Decide whether to reject manually
+                }
+            }
+        });
+        Ok(())  // Handler always succeeds
+    }
+).await?;
+```
+
+This pattern allows failures in spawned tasks to be handled independently from the message acknowledgment.

@@ -1,0 +1,284 @@
+---
+title: "Monitoring Queues with the Management API"
+sidebarTitle: "Management"
+description: "Use Broccoli's management feature to inspect queue size, processing count, and failed message count via queue_status and size methods."
+---
+
+Broccoli provides a management API to monitor queue health and throughput. The `size` method is always available, while detailed queue status information requires the `management` feature flag. Use these APIs to build dashboards, alerts, and operational insights.
+
+## Enabling the Management Feature
+
+Add the management feature to your `Cargo.toml`:
+
+```toml
+[dependencies]
+broccoli_queue = { version = "0.4.6", features = ["redis", "management"] }
+```
+
+## Queue Size (Always Available)
+
+The `size` method returns the number of messages in queues, regardless of whether the management feature is enabled:
+
+```rust
+use broccoli_queue::queue::BroccoliQueue;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let queue = BroccoliQueue::builder("redis://localhost:6379")
+        .build()
+        .await?;
+
+    // Get queue size(s)
+    let sizes = queue.size("jobs").await?;
+    
+    for (queue_name, size) in sizes {
+        println!("Queue {}: {} messages", queue_name, size);
+    }
+
+    Ok(())
+}
+```
+
+The returned `HashMap<String, u64>` contains:
+- For regular queues: a single entry with the queue name and message count
+- For fairness queues: one entry per disambiguator showing each sub-queue size
+
+## Queue Status (Requires management Feature)
+
+For detailed queue information, use `queue_status`:
+
+```rust
+let status = queue.queue_status("jobs".to_string(), None).await?;
+
+println!("Queue: {}", status.name);
+println!("Type: {}", status.queue_type);
+println!("Size: {}", status.size);
+println!("Processing: {}", status.processing);
+println!("Failed: {}", status.failed);
+```
+
+## QueueStatus Fields
+
+The `QueueStatus` struct contains:
+
+- **name**: The name of the queue
+- **queue_type**: The type of queue (Main, Processing, Failed, or Fairness)
+- **size**: Number of pending messages
+- **processing**: Number of messages currently being processed
+- **failed**: Number of messages that have failed all retries
+- **disambiguator_count**: For fairness queues, the count of unique disambiguators
+
+## Queue Types
+
+<Tabs>
+<Tab title="Main">
+**`QueueType::Main`** — The primary queue containing pending messages ready for consumption.
+</Tab>
+<Tab title="Processing">
+**`QueueType::Processing`** — An internal queue tracking messages currently being processed by consumers.
+</Tab>
+<Tab title="Failed">
+**`QueueType::Failed`** — Messages that exhausted all retry attempts.
+</Tab>
+<Tab title="Fairness">
+**`QueueType::Fairness`** — A fairness queue with multiple disambiguators for fair distribution.
+</Tab>
+</Tabs>
+
+## Monitoring Main and Processing Queues
+
+Check the status before and after publishing:
+
+```rust
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct JobPayload {
+    id: String,
+    task: String,
+}
+
+// Check status before publishing
+let before = queue.queue_status("jobs".to_string(), None).await?;
+println!("Before: size={}, processing={}", before.size, before.processing);
+
+// Publish messages
+let job = JobPayload {
+    id: "job-1".to_string(),
+    task: "work".to_string(),
+};
+queue.publish("jobs", None, &job, None).await?;
+
+// Check status after publishing
+let after = queue.queue_status("jobs".to_string(), None).await?;
+println!("After: size={}, processing={}", after.size, after.processing);
+
+// Start consuming and check again
+let consumer = tokio::spawn({
+    let q = queue.clone();
+    async move {
+        q.consume::<JobPayload>("jobs", None).await
+    }
+});
+
+let consuming = queue.queue_status("jobs".to_string(), None).await?;
+println!("Consuming: size={}, processing={}", consuming.size, consuming.processing);
+```
+
+## Monitoring Fairness Queues
+
+Get status for all disambiguators or for a specific one:
+
+```rust
+// Get combined status for all disambiguators
+let all_status = queue.queue_status("jobs".to_string(), None).await?;
+println!("Total messages: {}", all_status.size);
+println!("Disambiguators: {:?}", all_status.disambiguator_count);
+
+// Get status for a specific tenant
+let tenant_status = queue.queue_status(
+    "jobs".to_string(),
+    Some("tenant-123".to_string())
+).await?;
+println!("Tenant messages: {}", tenant_status.size);
+println!("Tenant processing: {}", tenant_status.processing);
+println!("Tenant failed: {}", tenant_status.failed);
+```
+
+## Real-World Example
+
+Here's a complete monitoring example from the test suite:
+
+```rust
+#[tokio::test]
+async fn monitor_queue_health() {
+    let queue = BroccoliQueue::builder("redis://localhost:6379")
+        .build()
+        .await
+        .expect("Failed to create queue");
+
+    let message = JobPayload {
+        id: "monitor-1".to_string(),
+        task: "test".to_string(),
+    };
+
+    // Publish a test message
+    let published = queue
+        .publish("jobs", None, &message, None)
+        .await
+        .expect("Failed to publish");
+
+    // Check status after publishing
+    let status = queue
+        .queue_status("jobs".to_string(), None)
+        .await
+        .expect("Failed to get status");
+
+    assert_eq!(status.name, "jobs");
+    assert_eq!(status.size, 1);
+    assert_eq!(status.processing, 0);
+    assert_eq!(status.failed, 0);
+
+    // Consume the message (moves to processing)
+    let consumed = queue
+        .consume::<JobPayload>("jobs", None)
+        .await
+        .expect("Failed to consume");
+
+    let processing_status = queue
+        .queue_status("jobs".to_string(), None)
+        .await
+        .expect("Failed to get processing status");
+
+    assert_eq!(processing_status.processing, 1);
+
+    // Acknowledge (removes from queue)
+    queue
+        .acknowledge("jobs", consumed)
+        .await
+        .expect("Failed to acknowledge");
+
+    let final_status = queue
+        .queue_status("jobs".to_string(), None)
+        .await
+        .expect("Failed to get final status");
+
+    assert_eq!(final_status.size, 0);
+    assert_eq!(final_status.processing, 0);
+}
+```
+
+## Building a Monitoring Dashboard
+
+Periodically poll queue status for operational metrics:
+
+```rust
+use std::time::Duration;
+
+#[tokio::main]
+async fn monitor_loop(queue: BroccoliQueue, topics: Vec<&str>) -> Result<(), Box<dyn std::error::Error>> {
+    loop {
+        for topic in &topics {
+            match queue.queue_status(topic.to_string(), None).await {
+                Ok(status) => {
+                    println!(
+                        "[{}] Size: {}, Processing: {}, Failed: {}",
+                        topic, status.size, status.processing, status.failed
+                    );
+                }
+                Err(e) => eprintln!("Error checking {}: {}", topic, e),
+            }
+        }
+        
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+}
+```
+
+## Alerting on Queue Health
+
+Implement alerts based on queue metrics:
+
+```rust
+async fn check_queue_health(queue: &BroccoliQueue, topic: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let status = queue.queue_status(topic.to_string(), None).await?;
+
+    if status.failed > 100 {
+        eprintln!("ALERT: {} has {} failed messages!", topic, status.failed);
+    }
+
+    if status.processing > 1000 {
+        eprintln!("ALERT: {} has {} messages stuck processing!", topic, status.processing);
+    }
+
+    if status.size > 10000 {
+        eprintln!("ALERT: {} queue backlog is {} messages!", topic, status.size);
+    }
+
+    Ok(())
+}
+```
+
+<Warning>
+The `queue_status` method requires the `management` feature to be enabled in both `Cargo.toml` and at compile time. Attempting to use it without the feature will result in a compilation error, not a runtime error.
+
+The management feature is currently supported for Redis and RabbitMQ brokers only. SurrealDB support is not yet available.
+</Warning>
+
+<Note>
+The management feature adds minimal overhead but requires additional internal tracking in the broker. For high-throughput systems, consider polling status at regular intervals (e.g., 10-30 seconds) rather than continuously.
+</Note>
+
+## Size vs Status
+
+Use `size()` for quick checks when you only need the message count:
+
+```rust
+let sizes = queue.size("jobs").await?;  // Lightweight
+```
+
+Use `queue_status()` when you need full visibility into queue health:
+
+```rust
+let status = queue.queue_status("jobs".to_string(), None).await?;  // More detailed
+```

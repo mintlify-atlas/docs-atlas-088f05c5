@@ -1,0 +1,114 @@
+---
+title: "BrokerConfig — Low-Level Broker Configuration"
+sidebarTitle: "BrokerConfig"
+description: "Reference for BrokerConfig: the internal configuration struct passed to broker implementations controlling pool size, retry behavior, and scheduling."
+---
+
+`BrokerConfig` is the internal configuration struct passed to broker implementations. It controls low-level behavior such as connection pooling, retry semantics, and message scheduling. Most users interact with it indirectly through `BroccoliQueueBuilder` methods rather than directly instantiating it.
+
+## Struct Definition
+
+```rust
+pub struct BrokerConfig {
+    pub retry_attempts: Option<u8>,
+    pub retry_failed: Option<bool>,
+    pub pool_connections: Option<u8>,
+    pub enable_scheduling: Option<bool>,
+    #[cfg(feature = "surrealdb")]
+    pub surrealdb_connection: Option<surrealdb::Surreal<Any>>,
+}
+```
+
+## Fields
+
+<ResponseField name="retry_attempts" type="Option<u8>">
+  Maximum number of retry attempts for failed messages. Default: `Some(3)`. When a message exceeds this limit, it moves to the failed queue.
+</ResponseField>
+
+<ResponseField name="retry_failed" type="Option<bool>">
+  Whether to retry failed messages. Default: `Some(true)`. If false, messages that fail processing are immediately moved to the failed queue without retries.
+</ResponseField>
+
+<ResponseField name="pool_connections" type="Option<u8>">
+  Number of connections to maintain in the broker connection pool. Default: `Some(10)`. Higher values enable greater concurrency but consume more resources.
+</ResponseField>
+
+<ResponseField name="enable_scheduling" type="Option<bool>">
+  Whether to enable message scheduling (delayed delivery). Default: `Some(false)`. When true, supports `PublishOptions::delay` and `PublishOptions::scheduled_at`.
+</ResponseField>
+
+<ResponseField name="surrealdb_connection" type="Option<surrealdb::Surreal<Any>>" feature="surrealdb">
+  An existing SurrealDB connection to reuse. Only available with the `surrealdb` feature. If provided, Broccoli will use this connection instead of creating a new one.
+</ResponseField>
+
+## Default Values
+
+```rust
+impl Default for BrokerConfig {
+    fn default() -> Self {
+        Self {
+            retry_attempts: Some(3),
+            retry_failed: Some(true),
+            pool_connections: Some(10),
+            enable_scheduling: Some(false),
+            #[cfg(feature = "surrealdb")]
+            surrealdb_connection: None,
+        }
+    }
+}
+```
+
+## Usage with BroccoliQueueBuilder
+
+`BrokerConfig` is created internally by `BroccoliQueueBuilder`. You configure it through builder methods:
+
+```rust
+let queue = BroccoliQueue::builder("redis://localhost:6379")
+    .pool_connections(20)  // Sets pool_connections to 20
+    .failed_message_retry_strategy(
+        RetryStrategy::new().with_attempts(5)
+    )  // Sets retry_attempts to 5
+    .enable_scheduling(true)  // Enables scheduling
+    .build()
+    .await?;
+```
+
+Internally, the builder creates a `BrokerConfig` with your specified values:
+
+```rust
+let config = BrokerConfig {
+    retry_attempts: self.retry_attempts,
+    retry_failed: self.retry_failed,
+    pool_connections: self.pool_connections,
+    enable_scheduling: self.enable_scheduling,
+    #[cfg(feature = "surrealdb")]
+    surrealdb_connection: self.surrealdb_connection,
+};
+```
+
+## Scheduling with RabbitMQ
+
+<Note>
+If you enable scheduling with RabbitMQ (`enable_scheduling: Some(true)`), you must install the delayed-exchange plugin for RabbitMQ. See the [RabbitMQ scheduling guide](https://www.rabbitmq.com/blog/2015/04/16/scheduling-messages-with-rabbitmq) for installation instructions.
+</Note>
+
+## Reusing SurrealDB Connections
+
+The `surrealdb_connection` field allows you to share an existing SurrealDB connection with Broccoli:
+
+```rust
+#[cfg(feature = "surrealdb")]
+let db = surrealdb::Surreal::new::<surrealdb::engine::local::Mem>(())
+    .await?;
+
+let queue = BroccoliQueue::builder_with(db)
+    .pool_connections(5)
+    .build()
+    .await?;
+```
+
+This is only available when the `surrealdb` feature is enabled in your `Cargo.toml`:
+
+```toml
+broccoli_queue = { version = "0.4", features = ["surrealdb"] }
+```

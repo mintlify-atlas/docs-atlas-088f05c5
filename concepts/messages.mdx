@@ -1,0 +1,148 @@
+---
+title: "Message Types and Lifecycle in Broccoli Queue"
+sidebarTitle: "Messages"
+description: "Learn about BrokerMessage<T>, the type-safe message wrapper, including task_id, payload, attempts, and fairness keys."
+---
+
+Messages in Broccoli are strongly typed using the `BrokerMessage<T>` struct. This type-safe wrapper ensures that your payload data is automatically serialized, deserialized, and validated at both publish and consume time.
+
+## BrokerMessage Structure
+
+Every message published to Broccoli carries metadata that tracks its lifecycle:
+
+```rust
+pub struct BrokerMessage<T: Clone> {
+    pub task_id: uuid::Uuid,              // Unique identifier assigned at publish time
+    pub payload: T,                        // Your strongly-typed message body
+    pub attempts: u8,                      // Number of processing attempts so far
+    pub disambiguator: Option<String>,     // Optional fairness key (e.g., tenant ID)
+}
+```
+
+### Field Explanations
+
+| Field | Type | Purpose |
+|---|---|---|
+| `task_id` | `uuid::Uuid` | Unique identifier assigned when the message is published. Useful for tracking and correlating messages across your system. |
+| `payload` | `T` | The actual message content. Must implement `Clone + Serialize + DeserializeOwned`. |
+| `attempts` | `u8` | Number of times the message has been processed. Incremented each time it is consumed. Helps track retry history. |
+| `disambiguator` | `Option<String>` | Optional fairness key (e.g., tenant ID, user ID, or job ID). Used for fairness queuing to prevent one producer from starving others. |
+
+## Creating a Message Type
+
+Define your message payload as a normal Rust struct with serde derives:
+
+```rust
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobPayload {
+    pub job_id: String,
+    pub task_name: String,
+    pub priority: u8,
+    pub user_id: String,
+}
+```
+
+Your payload type must implement:
+- `Clone` — Messages are cloned when published
+- `Serialize` — Serialized to JSON for broker transport
+- `DeserializeOwned` — Deserialized when consumed
+
+## Message States
+
+A message moves through several states during its lifecycle:
+
+<Steps>
+  <Step title="Pending">
+    The message sits in the main queue, waiting to be consumed. No processing is happening yet.
+  </Step>
+  <Step title="Processing">
+    When a consumer calls `consume()`, the message is moved to a **processing queue**. It remains here until the consumer either acknowledges or rejects it.
+  </Step>
+  <Step title="Acknowledged">
+    The consumer successfully processed the message and called `acknowledge()`. The message is removed from the processing queue and never seen again.
+  </Step>
+  <Step title="Rejected (Retry)">
+    The consumer failed to process the message and called `reject()`. If retry attempts remain, the message goes back to the main queue with `attempts` incremented.
+  </Step>
+  <Step title="Failed Queue">
+    After exhausting all retry attempts (default: 3), the rejected message moves to the **failed queue** (`{topic}_failed`) for manual inspection or replay.
+  </Step>
+</Steps>
+
+## Publishing and Consuming Messages
+
+### Publishing
+
+```rust
+use broccoli_queue::queue::BroccoliQueue;
+
+#[tokio::main]
+async fn main() {
+    let queue = BroccoliQueue::builder("redis://localhost:6379")
+        .build()
+        .await
+        .unwrap();
+
+    let payload = JobPayload {
+        job_id: "job-123".to_string(),
+        task_name: "data_sync".to_string(),
+        priority: 1,
+        user_id: "user-456".to_string(),
+    };
+
+    // Publish to "jobs" topic with optional tenant fairness
+    let message = queue
+        .publish("jobs", Some("tenant-1".to_string()), &payload, None)
+        .await
+        .unwrap();
+
+    println!("Published message with ID: {}", message.task_id);
+}
+```
+
+### Consuming
+
+```rust
+#[tokio::main]
+async fn main() {
+    let queue = BroccoliQueue::builder("redis://localhost:6379")
+        .build()
+        .await
+        .unwrap();
+
+    // Consume a message
+    let message: BrokerMessage<JobPayload> = queue
+        .consume("jobs", None)
+        .await
+        .unwrap();
+
+    println!("Processing message: {} (attempt {})", 
+             message.task_id, message.attempts);
+
+    // Do your work...
+
+    // Acknowledge on success
+    queue.acknowledge("jobs", message).await.unwrap();
+}
+```
+
+## Internal Message Representation
+
+Internally, Broccoli converts your `BrokerMessage<T>` to an `InternalBrokerMessage` for transport over the broker:
+
+```rust
+pub struct InternalBrokerMessage {
+    pub task_id: String,                   // UUID as string
+    pub payload: String,                   // JSON-serialized payload
+    pub attempts: u8,
+    pub disambiguator: Option<String>,
+}
+```
+
+This conversion happens automatically when you call `publish()` and `consume()`. You never interact with `InternalBrokerMessage` directly in application code.
+
+<Tip>
+Always use the high-level `publish()`, `consume()`, and `acknowledge()` methods on `BroccoliQueue`. These handle serialization/deserialization for you and keep your code type-safe.
+</Tip>

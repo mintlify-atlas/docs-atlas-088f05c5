@@ -1,0 +1,151 @@
+---
+title: "Configuring Retry Strategies for Failed Messages"
+sidebarTitle: "Retry Strategy"
+description: "Broccoli automatically retries failed messages using RetryStrategy. Configure max attempts and control retry behavior per queue."
+---
+
+When a message consumer fails to process a message, Broccoli automatically retries it according to your retry strategy. The `RetryStrategy` struct lets you control how many times failed messages are retried before they are moved to a dead-letter queue.
+
+## RetryStrategy Fields
+
+The `RetryStrategy` struct has two main configuration options:
+
+```rust
+pub struct RetryStrategy {
+    pub retry_failed: bool,       // Enable or disable retries
+    pub attempts: Option<u8>,     // Max retry attempts
+}
+```
+
+| Field | Type | Default | Purpose |
+|---|---|---|---|
+| `retry_failed` | `bool` | `true` | Whether failed messages should be retried at all. Set to `false` to immediately move failures to the failed queue. |
+| `attempts` | `Option<u8>` | `Some(3)` | Maximum number of times to retry a failed message. If `None`, defaults to 3. |
+
+## Creating a Retry Strategy
+
+Use the builder methods to configure retry behavior:
+
+```rust
+use broccoli_queue::queue::RetryStrategy;
+
+// Default strategy: retry up to 3 times
+let default_strategy = RetryStrategy::default();
+
+// Create a new strategy
+let strategy = RetryStrategy::new()
+    .with_attempts(5)           // Retry up to 5 times
+    .retry_failed(true);        // Enable retries
+
+// No retries at all
+let no_retry = RetryStrategy::new()
+    .retry_failed(false);
+
+// Use Default::default() for the default 3-attempt strategy
+let standard = Default::default();
+```
+
+## Setting Retry Strategy on the Queue
+
+Pass your retry strategy to the queue builder when you create it:
+
+```rust
+use broccoli_queue::queue::BroccoliQueue;
+
+#[tokio::main]
+async fn main() {
+    let queue = BroccoliQueue::builder("redis://localhost:6379")
+        .pool_connections(5)
+        .failed_message_retry_strategy(
+            RetryStrategy::new()
+                .with_attempts(5)
+                .retry_failed(true)
+        )
+        .build()
+        .await
+        .unwrap();
+}
+```
+
+## What Happens on Failure
+
+### With Retries Enabled (Default)
+
+When a consumer rejects a message by calling `queue.reject()`:
+
+<Steps>
+  <Step title="Increment Attempts">
+    The message's `attempts` counter is incremented.
+  </Step>
+  <Step title="Check Retry Limit">
+    If `attempts < max_attempts`, the message goes back to the main queue.
+  </Step>
+  <Step title="Retry">
+    Another consumer (or the same one) will eventually pick it up and try again.
+  </Step>
+  <Step title="Exhaust Retries">
+    After exhausting all retries, the message moves to `{topic}_failed` queue for manual inspection.
+  </Step>
+</Steps>
+
+### With Retries Disabled
+
+When `retry_failed` is `false`, any rejected message immediately moves to the failed queue without retry.
+
+## Handler-Level Failures
+
+In `process_messages()`, if your handler returns `Err(BroccoliError)`, the message is automatically rejected:
+
+```rust
+queue.process_messages::<JobPayload, _, _>(
+    "jobs",
+    Some(3),  // Concurrency: 3 workers
+    None,     // Consume options
+    |message| async move {
+        // Do work...
+        if something_failed {
+            return Err(BroccoliError::Job("Processing failed".to_string()));
+        }
+        Ok(())
+    }
+).await?;
+```
+
+If the handler returns `Err`, Broccoli:
+1. **Rejects** the message
+2. **Retries** it (if retries are enabled)
+3. **Moves to failed queue** after max attempts
+
+## Default vs. Custom Strategies
+
+```rust
+// Option 1: Use default (3 attempts, retries enabled)
+.failed_message_retry_strategy(Default::default())
+
+// Option 2: Use default struct
+.failed_message_retry_strategy(RetryStrategy::default())
+
+// Option 3: Customize
+.failed_message_retry_strategy(
+    RetryStrategy::new().with_attempts(10)
+)
+```
+
+<Tip>
+The failed queue for a topic is always named `{topic}_failed`. Monitor this queue regularly in production to catch systemic issues early. Messages in the failed queue can be inspected, fixed, and replayed manually if needed.
+</Tip>
+
+## Failed Queue Management
+
+Once a message is in the failed queue (`{topic}_failed`), it stays there until manually handled. Consider:
+
+- **Monitoring** — Alert when failed queue size exceeds a threshold
+- **Inspection** — Periodically examine failed messages to diagnose issues
+- **Replay** — Re-publish fixed messages or reset their attempt counter for retry
+- **Archival** — Move very old failed messages to a data warehouse for analysis
+
+```rust
+// Get failed queue size
+let sizes = queue.size("jobs_failed").await?;
+println!("Failed queue sizes: {:?}", sizes);
+```

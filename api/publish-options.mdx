@@ -1,0 +1,280 @@
+---
+title: "PublishOptions — Message Delivery Configuration"
+sidebarTitle: "PublishOptions"
+description: "Reference for PublishOptions and PublishOptionsBuilder: configure TTL, priority, delay, and scheduled delivery for individual message publishes."
+---
+
+PublishOptions allows you to configure delivery behavior, priority, and scheduling for individual messages at publish time. This provides fine-grained control over message handling without affecting the queue's default configuration.
+
+## Structure
+
+```rust
+pub struct PublishOptions {
+    pub ttl: Option<Duration>,
+    pub priority: Option<u8>,
+    pub delay: Option<Duration>,
+    pub scheduled_at: Option<OffsetDateTime>,
+}
+```
+
+All fields are optional. If not set, the broker uses its default behavior.
+
+## Fields
+
+<ParamField name="ttl" type="Option<Duration>">
+Time-to-live duration for the message. Messages that are not consumed or processed within this duration may be automatically removed from the queue, depending on broker implementation.
+
+**Default:** None (no TTL)
+
+**Example:**
+```rust
+pub ttl: Some(Duration::days(1))  // Message expires after 1 day
+```
+</ParamField>
+
+<ParamField name="priority" type="Option<u8>">
+Message priority level on a scale of 1 to 5, where:
+- `1` = Highest priority (processed first)
+- `5` = Lowest priority (processed last)
+
+If not set, defaults to 5 (lowest priority).
+
+**Default:** None
+
+**Example:**
+```rust
+pub priority: Some(1)  // High priority message
+```
+</ParamField>
+
+<ParamField name="delay" type="Option<Duration>">
+Relative delay before the message becomes available for consumption. The message is queued immediately but not delivered until this delay has passed.
+
+**Default:** None (no delay)
+
+**Example:**
+```rust
+pub delay: Some(Duration::seconds(300))  // Deliver after 5 minutes
+```
+
+<Note>
+Use `delay` for relative scheduling. To use absolute scheduling, use `scheduled_at` instead. Do not use both in the same publish.
+</Note>
+</ParamField>
+
+<ParamField name="scheduled_at" type="Option<OffsetDateTime>">
+Absolute time at which the message should be delivered. The message is queued immediately but not delivered until this exact time.
+
+**Default:** None (deliver immediately)
+
+**Example:**
+```rust
+use time::{OffsetDateTime, Duration};
+
+pub scheduled_at: Some(OffsetDateTime::now_utc() + Duration::hours(2))  // Deliver in 2 hours
+```
+
+<Note>
+Use `scheduled_at` for absolute scheduling. To use relative scheduling, use `delay` instead. Do not use both in the same publish.
+</Note>
+</ParamField>
+
+## Using the Builder
+
+Create `PublishOptions` using the fluent builder API:
+
+```rust
+let options = PublishOptions::builder()
+    .ttl(Duration::days(1))
+    .priority(1)
+    .delay(Duration::seconds(300))
+    .build();
+
+queue.publish("tasks", None, &message, Some(options)).await?;
+```
+
+## PublishOptionsBuilder
+
+Construct `PublishOptions` step-by-step with the builder:
+
+<ParamField name="PublishOptions::builder" type="method">
+`pub const fn builder() -> PublishOptionsBuilder`
+
+Creates a new `PublishOptionsBuilder` with default values.
+
+**Returns:** A new `PublishOptionsBuilder` instance
+</ParamField>
+
+### Builder Methods
+
+<ParamField name="ttl" type="method">
+`pub const fn ttl(mut self, duration: Duration) -> Self`
+
+Sets the time-to-live for the message.
+
+**Arguments:**
+- `duration: Duration` — TTL duration
+
+**Returns:** The updated builder instance
+</ParamField>
+
+<ParamField name="priority" type="method">
+`pub fn priority(mut self, priority: u8) -> Self`
+
+Sets the priority level for the message.
+
+**Arguments:**
+- `priority: u8` — Priority level (1-5)
+
+**Returns:** The updated builder instance
+
+**Panics:**
+- If priority is outside the range 1-5
+
+<Warning>
+Priority must be between 1 (highest) and 5 (lowest). Passing any other value will panic.
+</Warning>
+</ParamField>
+
+<ParamField name="delay" type="method">
+`pub const fn delay(mut self, duration: Duration) -> Self`
+
+Sets a relative delay before message delivery.
+
+**Arguments:**
+- `duration: Duration` — Delay duration
+
+**Returns:** The updated builder instance
+
+<Note>
+Use `delay` for relative scheduling or `schedule_at` for absolute scheduling, but not both.
+</Note>
+</ParamField>
+
+<ParamField name="schedule_at" type="method">
+`pub const fn schedule_at(mut self, time: OffsetDateTime) -> Self`
+
+Sets an absolute delivery time for the message.
+
+**Arguments:**
+- `time: OffsetDateTime` — Absolute delivery time
+
+**Returns:** The updated builder instance
+
+<Note>
+Use `schedule_at` for absolute scheduling or `delay` for relative scheduling, but not both.
+</Note>
+</ParamField>
+
+<ParamField name="build" type="method" required>
+`pub const fn build(self) -> PublishOptions`
+
+Builds the `PublishOptions` with all configured values.
+
+**Returns:** A `PublishOptions` instance ready to use in `publish()` or `publish_batch()`
+</ParamField>
+
+## Scheduling Notes
+
+<Note>
+Message scheduling requires `.enable_scheduling(true)` on the `BroccoliQueueBuilder`. If scheduling is not enabled and you attempt to schedule a message, the scheduling options will be ignored.
+</Note>
+
+<Note>
+If you are using RabbitMQ and wish to enable scheduling, you must install the [delayed-exchange plugin](https://www.rabbitmq.com/blog/2015/04/16/scheduling-messages-with-rabbitmq).
+</Note>
+
+## Complete Examples
+
+### Example 1: High-Priority Message with TTL
+
+```rust
+use time::Duration;
+
+let options = PublishOptions::builder()
+    .priority(1)          // Highest priority
+    .ttl(Duration::days(7))  // Expires in 7 days
+    .build();
+
+queue.publish("alerts", None, &alert_message, Some(options)).await?;
+```
+
+### Example 2: Delayed Message Delivery
+
+```rust
+use time::Duration;
+
+let options = PublishOptions::builder()
+    .delay(Duration::minutes(30))  // Deliver in 30 minutes
+    .build();
+
+queue.publish("scheduled_tasks", None, &task, Some(options)).await?;
+```
+
+### Example 3: Scheduled Delivery at Specific Time
+
+```rust
+use time::{OffsetDateTime, Duration};
+
+let delivery_time = OffsetDateTime::now_utc() + Duration::hours(24);
+
+let options = PublishOptions::builder()
+    .schedule_at(delivery_time)  // Deliver exactly at this time
+    .priority(3)                 // Medium priority
+    .build();
+
+queue.publish("reminders", None, &reminder, Some(options)).await?;
+```
+
+### Example 4: Low-Priority, Long-Lived Message
+
+```rust
+use time::Duration;
+
+let options = PublishOptions::builder()
+    .priority(5)              // Lowest priority
+    .ttl(Duration::days(30))  // Keep for 30 days
+    .build();
+
+queue.publish("background_jobs", None, &job, Some(options)).await?;
+```
+
+### Example 5: Publishing Without Options
+
+```rust
+// Use None to accept all defaults
+queue.publish("quick_tasks", None, &message, None).await?;
+```
+
+## Default Behavior
+
+When `PublishOptions` is not provided or fields are unset:
+
+- **TTL:** No expiration (broker-dependent)
+- **Priority:** 5 (lowest priority)
+- **Delay:** Immediate delivery
+- **Scheduled delivery:** Immediate delivery
+
+```rust
+// Both of these are equivalent:
+queue.publish("tasks", None, &msg, None).await?;
+
+let default_opts = PublishOptions::builder().build();
+queue.publish("tasks", None, &msg, Some(default_opts)).await?;
+```
+
+## Batch Publishing with Options
+
+The same `PublishOptions` are applied to all messages in a batch:
+
+```rust
+let options = PublishOptions::builder()
+    .priority(2)
+    .delay(Duration::minutes(5))
+    .build();
+
+let messages = vec![msg1, msg2, msg3];
+queue.publish_batch("tasks", None, messages, Some(options)).await?;
+```
+
+All three messages will have the same priority and delay applied.

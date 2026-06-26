@@ -1,0 +1,368 @@
+---
+title: "ConsumeOptions — Consumer Behavior Configuration"
+sidebarTitle: "ConsumeOptions"
+description: "Reference for ConsumeOptions and ConsumeOptionsBuilder: configure auto-ack, fairness queuing, consume wait, and handler acknowledgment behavior."
+---
+
+ConsumeOptions allows you to customize how messages are consumed from the queue, including acknowledgment behavior, fairness distribution, and task cancellation tuning. These settings apply to individual consume operations and message processing loops.
+
+## Structure
+
+```rust
+pub struct ConsumeOptions {
+    pub auto_ack: Option<bool>,
+    pub fairness: Option<bool>,
+    pub consume_wait: Option<std::time::Duration>,
+    pub handler_ack: Option<bool>,
+}
+```
+
+## Default Values
+
+The default `ConsumeOptions` configuration is:
+
+```rust
+ConsumeOptions {
+    auto_ack: Some(false),     // Manual acknowledgment required
+    fairness: None,             // Standard queue ordering
+    consume_wait: None,         // No wait (zero sleep)
+    handler_ack: Some(true),    // Auto-acknowledge after successful handler
+}
+```
+
+## Fields
+
+<ParamField name="auto_ack" type="Option<bool>">
+Whether messages should be automatically acknowledged immediately upon consumption, before they are handed to your code.
+
+- `true`: Message is acknowledged when `consume()` returns; calling `acknowledge()` or `reject()` on it will result in an error
+- `false` (default): You must explicitly call `acknowledge()` or `reject()` to confirm processing
+
+**Default:** `Some(false)`
+
+**Example:**
+```rust
+ConsumeOptions {
+    auto_ack: Some(true),  // Fire-and-forget acknowledgment
+    ..Default::default()
+}
+```
+
+<Warning>
+If `auto_ack` is true and you subsequently call `acknowledge()` or `reject()` on the message, it will result in a `BroccoliError`.
+</Warning>
+</ParamField>
+
+<ParamField name="fairness" type="Option<bool>">
+Whether to consume from fairness-based (disambiguator) queues instead of the main queue. This is only supported by the Redis broker.
+
+- `true`: Consume from fairness sub-queues (round-robin across disambiguators)
+- `false` (or unset): Consume from the main queue
+
+**Default:** `None` (standard queue ordering)
+
+**Example:**
+```rust
+ConsumeOptions {
+    fairness: Some(true),  // Distribute fairly across tenants/customers
+    ..Default::default()
+}
+```
+
+<Note>
+Fairness queuing requires that messages were published with a `disambiguator`. See `publish()` for details on using disambiguators.
+</Note>
+</ParamField>
+
+<ParamField name="consume_wait" type="Option<std::time::Duration>">
+A sleep duration inserted in tight consumer loops to allow tokio task cancellation. This is critical for graceful shutdown of spawned tasks.
+
+When `process_messages()` is running with concurrency, tight loops may prevent tokio from interrupting tasks. Setting `consume_wait` to a non-zero value (e.g., 1-10ms) allows the runtime to cancel tasks cleanly.
+
+**Default:** `None` (zero wait)
+
+**Example:**
+```rust
+use std::time::Duration;
+
+ConsumeOptions {
+    consume_wait: Some(Duration::from_millis(10)),  // Allow cancellation every 10ms
+    ..Default::default()
+}
+```
+
+<Tip>
+For graceful shutdown of message processing loops, set `consume_wait` to a small value like 10-50ms. This has minimal performance impact but enables clean task termination.
+</Tip>
+</ParamField>
+
+<ParamField name="handler_ack" type="Option<bool>">
+Controls whether messages are automatically acknowledged after a handler completes successfully when using `process_messages()` or `process_messages_with_handlers()`.
+
+- `true` (default): After the handler returns `Ok()`, the message is automatically acknowledged
+- `false`: Handler return does not acknowledge; you must acknowledge via external actor (e.g., a reaper process or spawned task)
+
+**Default:** `Some(true)`
+
+**Example:**
+```rust
+ConsumeOptions {
+    handler_ack: false,  // Delegate ack to long-running background task
+    ..Default::default()
+}
+```
+
+<Note>
+Note that handlers returning `Err` always reject, regardless of this setting. This field only controls behavior on successful handler completion.
+</Note>
+</ParamField>
+
+## Using the Builder
+
+Create `ConsumeOptions` using the fluent builder API:
+
+```rust
+let options = ConsumeOptions::builder()
+    .auto_ack(false)
+    .fairness(true)
+    .consume_wait(std::time::Duration::from_millis(10))
+    .handler_ack(true)
+    .build();
+
+queue.consume::<MyMessage>("my-topic", Some(options)).await?;
+```
+
+## ConsumeOptionsBuilder
+
+Construct `ConsumeOptions` step-by-step with the builder:
+
+<ParamField name="ConsumeOptions::builder" type="method">
+`pub const fn builder() -> ConsumeOptionsBuilder`
+
+Creates a new `ConsumeOptionsBuilder` with empty defaults (not the same as `ConsumeOptions::default()`; you must explicitly set values).
+
+**Returns:** A new `ConsumeOptionsBuilder` instance
+</ParamField>
+
+### Builder Methods
+
+<ParamField name="auto_ack" type="method">
+`pub const fn auto_ack(mut self, auto_ack: bool) -> Self`
+
+Sets whether messages are auto-acknowledged on consumption.
+
+**Arguments:**
+- `auto_ack: bool` — If true, auto-acknowledge; if false, manual acknowledgment required
+
+**Returns:** The updated builder instance
+</ParamField>
+
+<ParamField name="fairness" type="method">
+`pub const fn fairness(mut self, fairness: bool) -> Self`
+
+Sets whether to consume from fairness queues.
+
+**Arguments:**
+- `fairness: bool` — If true, use fairness-based queue distribution
+
+**Returns:** The updated builder instance
+</ParamField>
+
+<ParamField name="consume_wait" type="method">
+`pub const fn consume_wait(mut self, consume_wait: std::time::Duration) -> Self`
+
+Sets the sleep duration in tight consumer loops.
+
+**Arguments:**
+- `consume_wait: std::time::Duration` — Duration to sleep between consume attempts
+
+**Returns:** The updated builder instance
+</ParamField>
+
+<ParamField name="handler_ack" type="method">
+`pub const fn handler_ack(mut self, handler_ack: bool) -> Self`
+
+Sets whether to acknowledge after successful handler execution.
+
+**Arguments:**
+- `handler_ack: bool` — If true, acknowledge after handler success; if false, leave to external actor
+
+**Returns:** The updated builder instance
+</ParamField>
+
+<ParamField name="build" type="method" required>
+`pub const fn build(self) -> ConsumeOptions`
+
+Builds the `ConsumeOptions` with all configured values.
+
+**Returns:** A `ConsumeOptions` instance ready to use in `consume()`, `consume_batch()`, or `process_messages()`
+</ParamField>
+
+## Complete Examples
+
+### Example 1: Manual Acknowledgment with Consume Wait
+
+```rust
+use std::time::Duration;
+
+let options = ConsumeOptions::builder()
+    .auto_ack(false)                                    // Explicit ack/reject
+    .consume_wait(Duration::from_millis(10))           // Allow task cancellation
+    .build();
+
+let message = queue.consume::<Task>("tasks", Some(options)).await?;
+// Process message...
+queue.acknowledge("tasks", message).await?;
+```
+
+### Example 2: Auto-Acknowledge (Fire and Forget)
+
+```rust
+let options = ConsumeOptions::builder()
+    .auto_ack(true)  // Auto-acknowledge on consume
+    .build();
+
+let message = queue.consume::<Task>("tasks", Some(options)).await?;
+// Message is already acknowledged, do not call queue.acknowledge() on it
+```
+
+### Example 3: Fairness Queuing for Multi-Tenant
+
+```rust
+use std::time::Duration;
+
+let options = ConsumeOptions::builder()
+    .fairness(true)  // Round-robin across disambiguators (tenants)
+    .consume_wait(Duration::from_millis(5))
+    .build();
+
+queue.consume::<Task>("tasks", Some(options)).await?;
+```
+
+### Example 4: Process Messages with Manual Handler Control
+
+```rust
+use std::time::Duration;
+
+let options = ConsumeOptions::builder()
+    .handler_ack(false)                         // Don't auto-ack
+    .consume_wait(Duration::from_millis(50))    // Graceful shutdown
+    .build();
+
+queue.process_messages(
+    "long_tasks",
+    Some(5),                    // 5 concurrent workers
+    Some(options),
+    |message: BrokerMessage<_>| async move {
+        // Spawn background task; handler returns immediately
+        tokio::spawn(async move {
+            // Long-running work...
+            // Manually acknowledge later when work is done
+        });
+        Ok(())
+    },
+).await?;
+```
+
+### Example 5: Complete Configuration
+
+```rust
+use std::time::Duration;
+
+let options = ConsumeOptions::builder()
+    .auto_ack(false)                            // Manual ack
+    .fairness(true)                             // Fair distribution
+    .consume_wait(Duration::from_millis(25))    // Responsive cancellation
+    .handler_ack(true)                          // Auto-ack on handler success
+    .build();
+
+queue.process_messages(
+    "priority_tasks",
+    Some(10),  // 10 concurrent workers
+    Some(options),
+    |msg: BrokerMessage<_>| async move {
+        println!("Processing: {:?}", msg.payload);
+        Ok(())
+    },
+).await?;
+```
+
+### Example 6: Using Defaults
+
+```rust
+// Use default options
+queue.consume::<Task>("tasks", None).await?;
+
+// Or explicitly create defaults
+let options = ConsumeOptions::builder().build();
+queue.consume::<Task>("tasks", Some(options)).await?;
+```
+
+## Common Patterns
+
+### Graceful Shutdown in Spawned Tasks
+
+When you spawn message processing tasks with `tokio::spawn`, set `consume_wait` to allow clean cancellation:
+
+```rust
+use std::time::Duration;
+
+let options = ConsumeOptions::builder()
+    .consume_wait(Duration::from_millis(10))
+    .build();
+
+let queue_clone = queue.clone();
+let task = tokio::spawn(async move {
+    queue_clone.process_messages(
+        "tasks",
+        Some(5),
+        Some(options),  // Allows task cancellation
+        handler,
+    ).await
+});
+
+// Later: clean shutdown
+task.abort();
+```
+
+### Long-Running Background Work
+
+When your handler spawns background tasks, disable `handler_ack`:
+
+```rust
+use std::time::Duration;
+
+let options = ConsumeOptions::builder()
+    .handler_ack(false)
+    .consume_wait(Duration::from_millis(20))
+    .build();
+
+queue.process_messages(
+    "background_jobs",
+    Some(3),
+    Some(options),
+    |msg| async move {
+        // Spawn long-running work; return immediately
+        tokio::spawn(async move {
+            // Do work...
+            // queue.acknowledge(...) called elsewhere when done
+        });
+        Ok(())
+    },
+).await?;
+```
+
+### Fair Distribution Across Tenants
+
+```rust
+let options = ConsumeOptions::builder()
+    .fairness(true)  // Ensure even distribution
+    .build();
+
+// When publishing, use disambiguator per tenant
+queue.publish("events", Some("tenant-1".to_string()), &event, None).await?;
+queue.publish("events", Some("tenant-2".to_string()), &event, None).await?;
+
+// When consuming with fairness=true, alternates between tenants
+queue.consume::<Event>("events", Some(options)).await?;
+```

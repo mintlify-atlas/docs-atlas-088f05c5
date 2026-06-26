@@ -1,0 +1,178 @@
+---
+title: "Publishing Messages to a Broccoli Queue"
+sidebarTitle: "Publishing"
+description: "Publish single messages or batches to any topic with optional priority, TTL, delay, and scheduled delivery using BroccoliQueue publish methods."
+---
+
+Broccoli provides two complementary methods for publishing messages: `publish` for individual messages and `publish_batch` for multiple messages in a single operation. Both methods accept optional configuration through `PublishOptions` to control message behavior such as priority, time-to-live, delays, and scheduled delivery.
+
+## Publishing Methods
+
+The two publish methods have the following signatures:
+
+```rust
+async fn publish<T>(
+    &self,
+    topic: &str,
+    disambiguator: Option<String>,
+    message: &T,
+    options: Option<PublishOptions>
+) -> Result<BrokerMessage<T>, BroccoliError>
+
+async fn publish_batch<T>(
+    &self,
+    topic: &str,
+    disambiguator: Option<String>,
+    messages: impl IntoIterator<Item=T>,
+    options: Option<PublishOptions>
+) -> Result<Vec<BrokerMessage<T>>, BroccoliError>
+```
+
+Both methods are generic over the message type `T`, which must implement `serde::Serialize` and `serde::Deserialize`. The methods return `BrokerMessage<T>` structs containing the assigned `task_id` and other metadata.
+
+## Publishing a Single Message
+
+Start by defining your message payload with serde derives:
+
+```rust
+use serde::{Deserialize, Serialize};
+use broccoli_queue::queue::BroccoliQueue;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct JobPayload {
+    id: String,
+    task: String,
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let queue = BroccoliQueue::builder("redis://localhost:6379")
+        .pool_connections(5)
+        .build()
+        .await?;
+
+    let job = JobPayload {
+        id: "job-123".to_string(),
+        task: "process_data".to_string(),
+    };
+
+    // Publish without options
+    let result = queue.publish("jobs", None, &job, None).await?;
+    println!("Published with task_id: {}", result.task_id);
+
+    Ok(())
+}
+```
+
+## Publishing Batches
+
+For publishing multiple messages in a single call:
+
+```rust
+let jobs = vec![
+    JobPayload {
+        id: "job-1".to_string(),
+        task: "process".to_string(),
+    },
+    JobPayload {
+        id: "job-2".to_string(),
+        task: "analyze".to_string(),
+    },
+];
+
+let results = queue.publish_batch("jobs", None, jobs, None).await?;
+println!("Published {} messages", results.len());
+```
+
+## Using PublishOptions
+
+Configure message behavior by providing `PublishOptions`:
+
+```rust
+use broccoli_queue::queue::PublishOptions;
+use time::Duration;
+
+// Set priority level (1-5, where 1 is highest priority)
+let options = PublishOptions::builder()
+    .priority(1)
+    .ttl(Duration::seconds(60))
+    .build();
+
+queue.publish("jobs", None, &job, Some(options)).await?;
+```
+
+## Delaying Message Delivery
+
+Delay a message before it becomes available for consumption:
+
+```rust
+let options = PublishOptions::builder()
+    .delay(Duration::seconds(10))
+    .build();
+
+queue.publish("jobs", None, &job, Some(options)).await?;
+```
+
+The message will not be available for consumption until 10 seconds have elapsed.
+
+## Scheduling Messages for Future Delivery
+
+Schedule a message to become available at a specific time:
+
+```rust
+use time::OffsetDateTime;
+
+let schedule_time = OffsetDateTime::now_utc() + Duration::hours(1);
+let options = PublishOptions::builder()
+    .schedule_at(schedule_time)
+    .build();
+
+queue.publish("jobs", None, &job, Some(options)).await?;
+```
+
+<Note>
+Scheduling must be enabled when building the queue with `.enable_scheduling(true)`. For RabbitMQ brokers, this feature requires the `rabbitmq_delayed_message_exchange` plugin to be installed. See the [RabbitMQ scheduling guide](https://www.rabbitmq.com/blog/2015/04/16/scheduling-messages-with-rabbitmq) for setup instructions.
+</Note>
+
+## Priority Levels
+
+Priority is specified as a number between 1 and 5, where 1 is the highest priority and 5 is the lowest:
+
+```rust
+// High priority message (processed first)
+let high_priority = PublishOptions::builder().priority(1).build();
+
+// Low priority message (processed last)
+let low_priority = PublishOptions::builder().priority(5).build();
+
+queue.publish("jobs", None, &urgent_job, Some(high_priority)).await?;
+queue.publish("jobs", None, &background_job, Some(low_priority)).await?;
+```
+
+<Tip>
+Use the `disambiguator` parameter with non-None values to implement fairness queuing. This ensures that messages from different sources (e.g., different tenants) receive equal processing attention regardless of their volume.
+</Tip>
+
+## Returned Message Metadata
+
+After publishing, the returned `BrokerMessage<T>` contains:
+
+```rust
+let result = queue.publish("jobs", None, &job, None).await?;
+
+// Access the assigned task ID
+println!("Task ID: {}", result.task_id);
+
+// Access the original payload
+println!("Payload: {:?}", result.payload);
+
+// Check attempt count (starts at 0)
+println!("Attempts: {}", result.attempts);
+
+// Check disambiguator if used
+if let Some(ref dis) = result.disambiguator {
+    println!("Disambiguator: {}", dis);
+}
+```
+
+The `task_id` is a UUID that uniquely identifies the message throughout its lifecycle and can be used for tracking, cancellation, or correlation with external systems.

@@ -1,0 +1,134 @@
+---
+title: "BrokerMessage<T> — Type-Safe Message Wrapper"
+sidebarTitle: "BrokerMessage"
+description: "Reference for BrokerMessage<T>: the typed message envelope containing task_id, payload, attempts count, and optional disambiguator for fairness queuing."
+---
+
+`BrokerMessage<T>` is the typed wrapper returned by all consume operations and passed to message handlers in Broccoli. It provides a strongly-typed envelope around your message payload, capturing the complete lifecycle of a message as it moves through the queue system.
+
+## Struct Definition
+
+```rust
+pub struct BrokerMessage<T: Clone> {
+    pub task_id: uuid::Uuid,
+    pub payload: T,
+    pub attempts: u8,
+    pub disambiguator: Option<String>,
+}
+```
+
+## Fields
+
+<ResponseField name="task_id" type="uuid::Uuid">
+  Unique identifier assigned at publish time. Each message receives a randomly generated UUID that persists across all processing attempts, enabling reliable tracking and correlation.
+</ResponseField>
+
+<ResponseField name="payload" type="T">
+  The deserialized message body of your chosen type `T`. This contains the actual application data you published to the queue.
+</ResponseField>
+
+<ResponseField name="attempts" type="u8">
+  Number of processing attempts so far. Starts at 0 on first consumption and increments each time the message is rejected and re-queued. Reaches the configured retry limit before moving to the failed queue.
+</ResponseField>
+
+<ResponseField name="disambiguator" type="Option<String>">
+  Optional fairness key if the message was published with one. When set, this ensures messages with the same disambiguator are processed fairly, preventing starvation in high-throughput scenarios.
+</ResponseField>
+
+## Type Constraints
+
+`BrokerMessage<T>` requires that `T` satisfies:
+
+```rust
+T: Clone + serde::Serialize + serde::de::DeserializeOwned
+```
+
+These constraints ensure your payload type can be:
+- Cloned (required for internal queue operations)
+- Serialized to JSON for storage and transmission
+- Deserialized from JSON when retrieved from the queue
+
+## Constructor
+
+```rust
+impl<T: Clone + serde::Serialize> BrokerMessage<T> {
+    pub fn new(payload: T, disambiguator: Option<String>) -> Self
+}
+```
+
+Creates a new `BrokerMessage` with:
+- A freshly generated `task_id` (UUID v4)
+- The provided `payload`
+- `attempts` initialized to 0
+- The optional `disambiguator`
+
+## Accessing Fields in Handlers
+
+Within a message handler, access message fields directly:
+
+```rust
+queue.process_messages::<MyMessage>("orders", None, None, 
+    |msg: BrokerMessage<MyMessage>| async move {
+        // Access individual fields
+        println!("Processing order: {}", msg.payload.order_id);
+        println!("Task ID: {}", msg.task_id);
+        println!("Attempt: {}", msg.attempts);
+        
+        if let Some(key) = &msg.disambiguator {
+            println!("Fairness key: {}", key);
+        }
+        
+        Ok(())
+    }
+).await?;
+```
+
+## Handler Example
+
+Here's a complete example showing how to work with `BrokerMessage<T>`:
+
+```rust
+use broccoli_queue::{queue::BroccoliQueue, brokers::broker::BrokerMessage};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct OrderPayload {
+    order_id: String,
+    customer_id: String,
+    total_amount: f64,
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let queue = BroccoliQueue::builder("redis://localhost:6379").build().await?;
+    
+    queue.process_messages::<OrderPayload>(
+        "orders",
+        Some(5),  // 5 concurrent handlers
+        None,
+        |msg: BrokerMessage<OrderPayload>| async move {
+            println!(
+                "Processing order {} (attempt {})",
+                msg.payload.order_id,
+                msg.attempts
+            );
+            
+            // Your business logic here
+            process_order(&msg.payload).await?;
+            
+            Ok(())
+        }
+    ).await?;
+    
+    Ok(())
+}
+
+async fn process_order(order: &OrderPayload) -> Result<(), Box<dyn std::error::Error>> {
+    // Implementation
+    Ok(())
+}
+```
+
+<Note>
+The `metadata` field is internal to Broccoli and not directly accessible from user code. It is used by the queue implementation to track internal state and is automatically managed by the framework.
+</Note>

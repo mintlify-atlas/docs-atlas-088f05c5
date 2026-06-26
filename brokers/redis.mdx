@@ -1,0 +1,165 @@
+---
+title: "Redis Broker for Broccoli Queue"
+sidebarTitle: "Redis"
+description: "Use Redis as the Broccoli message broker. Covers connection URL, connection pool configuration, queue data structures, and fairness support."
+---
+
+Redis is the default broker backend for Broccoli, providing fast, persistent message queuing using Redis sorted sets and lists. It offers excellent performance for high-throughput scenarios and supports advanced features like message prioritization, fairness queues, and scheduling.
+
+## Installation
+
+Redis is enabled by default when you add Broccoli to your project. You can explicitly specify it, but it's not necessary:
+
+```toml
+# Default feature (redis is included)
+broccoli_queue = "0.4.6"
+
+# Or explicitly:
+broccoli_queue = { version = "0.4.6", features = ["redis"] }
+```
+
+<Note>
+Redis is the default broker feature. In most cases, you don't need to explicitly enable it in your `Cargo.toml`.
+</Note>
+
+## Connection URL
+
+Redis connection URLs follow the standard Redis URL format:
+
+```
+redis://[username:password@]host:port[/database]
+```
+
+**Examples:**
+- Local development: `redis://localhost:6379`
+- With authentication: `redis://:mypassword@redis.example.com:6379`
+- Specific database: `redis://localhost:6379/2`
+
+## Building a Queue
+
+Create and configure a Broccoli queue with Redis:
+
+```rust
+use broccoli_queue::BroccoliQueue;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let queue = BroccoliQueue::builder("redis://localhost:6379")
+        .pool_connections(10)
+        .build()
+        .await?;
+
+    Ok(())
+}
+```
+
+## Data Structures
+
+Broccoli uses several Redis data structures to manage your message queues:
+
+<CardGroup>
+  <Card title="Main Queue">
+    Redis sorted set named `{topic}`
+    
+    Stores all pending messages sorted by score (timestamp + priority offset). Messages are ordered for consumption based on when they should be processed and their priority level.
+  </Card>
+  
+  <Card title="Processing Queue">
+    Redis list named `{topic}_processing`
+    
+    Temporary storage for messages currently being processed. When a message is consumed, it's moved here until acknowledged or rejected.
+  </Card>
+  
+  <Card title="Failed Queue">
+    Redis list named `{topic}_failed`
+    
+    Contains messages that exceeded retry attempts or were explicitly failed. Useful for debugging and analyzing problematic messages.
+  </Card>
+  
+  <Card title="Fairness Queues">
+    Redis sorted sets named `{topic}_{disambiguator}_queue`
+    
+    When using fairness mode, each consumer gets its own sub-queue, plus `{topic}_{disambiguator}_processing` for messages being processed.
+  </Card>
+</CardGroup>
+
+## Connection Pooling
+
+Broccoli manages Redis connections using `bb8-redis` with a configurable pool:
+
+```rust
+let queue = BroccoliQueue::builder("redis://localhost:6379")
+    .pool_connections(10)  // Default: 10
+    .build()
+    .await?;
+```
+
+The pool uses:
+- **Default size:** 10 connections
+- **Connection timeout:** 2 seconds
+- **Multiplexed connections** for optimal throughput
+
+<Tip>
+Set `pool_connections` to match your expected concurrency level. If you're processing messages with high concurrency, increase this value to avoid connection bottlenecks.
+</Tip>
+
+## Message Priority
+
+Broccoli supports 5 priority levels for Redis messages:
+
+| Priority | Level    |
+|----------|----------|
+| 1        | Highest  |
+| 2        | High     |
+| 3        | Medium   |
+| 4        | Low      |
+| 5        | Lowest   |
+
+Priority is implemented via score offset on the Redis sorted set. Higher priority messages (lower numbers) are consumed first:
+
+```rust
+use broccoli_queue::PublishOptions;
+
+let options = PublishOptions {
+    priority: Some(1),  // Highest priority
+    ..Default::default()
+};
+
+queue.publish("my_task", "payload_data", Some(options)).await?;
+```
+
+## Optional Features
+
+### Scheduling
+
+Enable delayed message publishing with TTL support:
+
+```rust
+let queue = BroccoliQueue::builder("redis://localhost:6379")
+    .enable_scheduling(true)
+    .build()
+    .await?;
+
+let options = PublishOptions {
+    delay: Some(std::time::Duration::from_secs(60)),
+    ..Default::default()
+};
+
+queue.publish("my_task", "payload", Some(options)).await?;
+```
+
+### Fairness Mode
+
+Distribute message consumption fairly across multiple consumers:
+
+```rust
+use broccoli_queue::ConsumeOptions;
+
+let message = queue.try_consume(
+    "my_queue",
+    Some(ConsumeOptions {
+        fairness: Some(true),
+        ..Default::default()
+    })
+).await?;
+```

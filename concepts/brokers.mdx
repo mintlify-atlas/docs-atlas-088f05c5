@@ -1,0 +1,178 @@
+---
+title: "Broker Backends: Redis, RabbitMQ, and SurrealDB"
+sidebarTitle: "Brokers"
+description: "Compare Broccoli's three broker backends — Redis, RabbitMQ, and SurrealDB — including features, pool types, and when to use each."
+---
+
+Broccoli abstracts over a pluggable `Broker` trait, allowing you to choose between three production-ready backend implementations. Each broker is optimized for different use cases, connection models, and operational environments.
+
+## Broker Comparison
+
+| Backend | Feature Flag | URL Scheme | Connection Pool | Scheduling | Fairness |
+|---|---|---|---|---|---|
+| **Redis** | `redis` (default) | `redis://` | bb8 pool | Yes, native | Full support |
+| **RabbitMQ** | `rabbitmq` | `amqp://` | deadpool-lapin | Yes, requires plugin | Full support |
+| **SurrealDB** | `surrealdb` | `ws://` or `mem://` | Built-in | Yes, native | Full support |
+
+## The Broker Trait
+
+Every broker implementation conforms to the `Broker` trait, which defines:
+
+```rust
+pub trait Broker: Send + Sync {
+    async fn connect(&mut self, broker_url: &str) -> Result<(), BroccoliError>;
+    async fn publish(&self, queue_name: &str, disambiguator: Option<String>, 
+                     message: &[InternalBrokerMessage], options: Option<PublishOptions>) 
+        -> Result<Vec<InternalBrokerMessage>, BroccoliError>;
+    async fn consume(&self, queue_name: &str, options: Option<ConsumeOptions>) 
+        -> Result<InternalBrokerMessage, BroccoliError>;
+    async fn try_consume(&self, queue_name: &str, options: Option<ConsumeOptions>) 
+        -> Result<Option<InternalBrokerMessage>, BroccoliError>;
+    async fn acknowledge(&self, queue_name: &str, message: InternalBrokerMessage) 
+        -> Result<(), BroccoliError>;
+    async fn reject(&self, queue_name: &str, message: InternalBrokerMessage) 
+        -> Result<(), BroccoliError>;
+    async fn cancel(&self, queue_name: &str, message_id: String) 
+        -> Result<(), BroccoliError>;
+    async fn size(&self, queue_name: &str) 
+        -> Result<HashMap<String, u64>, BroccoliError>;
+}
+```
+
+All operations are async and return `Result<T, BroccoliError>` for ergonomic error handling.
+
+## Redis Broker
+
+**Best for:** High-throughput systems, local development, existing Redis infrastructure.
+
+```rust
+// Automatic broker selection by URL scheme
+let queue = BroccoliQueue::builder("redis://localhost:6379")
+    .pool_connections(10)
+    .build()
+    .await?;
+```
+
+**Features:**
+- Uses bb8 connection pool for efficient connection reuse
+- Native sorted-set support for message priority and scheduling
+- Full fairness queuing with round-robin distribution
+- Fast in-memory performance
+- Requires Redis 6.0+ for stream support
+
+**Enable in Cargo.toml:**
+```toml
+[dependencies]
+broccoli_queue = { version = "*", features = ["redis"] }
+```
+
+## RabbitMQ Broker
+
+**Best for:** Enterprise environments, durable message delivery, complex routing patterns.
+
+```rust
+let queue = BroccoliQueue::builder("amqp://localhost:5672")
+    .pool_connections(5)
+    .enable_scheduling(true)
+    .build()
+    .await?;
+```
+
+**Features:**
+- Uses deadpool-lapin connection pool
+- Durable message persistence to disk
+- Advanced routing and exchange patterns
+- Full fairness queuing support
+- Supports dead-letter exchanges for failed messages
+
+**Enable in Cargo.toml:**
+```toml
+[dependencies]
+broccoli_queue = { version = "*", features = ["rabbitmq"] }
+```
+
+<Warning>
+**Message Scheduling with RabbitMQ Requires a Plugin**
+
+To enable message scheduling on RabbitMQ, you must install the [delayed-exchange plugin](https://www.rabbitmq.com/blog/2015/04/16/scheduling-messages-with-rabbitmq). Without it, scheduled messages will be published immediately with a warning.
+
+```bash
+rabbitmq-plugins enable rabbitmq_delayed_message_exchange
+```
+</Warning>
+
+## SurrealDB Broker
+
+**Best for:** Embedded systems, multi-database setups, operational flexibility, serverless environments.
+
+```rust
+let queue = BroccoliQueue::builder("ws://localhost:8000")
+    .build()
+    .await?;
+
+// Or with in-memory database for testing
+let queue = BroccoliQueue::builder("mem://")
+    .build()
+    .await?;
+```
+
+**Features:**
+- Built-in connection pooling
+- Supports both WebSocket (`ws://`) and in-memory (`mem://`) protocols
+- Flexible schema — stores messages in SurrealDB tables
+- Full fairness queuing support
+- Useful for polyglot environments where SurrealDB is already deployed
+
+**Enable in Cargo.toml:**
+```toml
+[dependencies]
+broccoli_queue = { version = "*", features = ["surrealdb"] }
+```
+
+## Automatic Broker Selection
+
+Broccoli automatically selects the broker based on the URL scheme prefix. You don't need to specify which broker to use—the framework detects it for you:
+
+```rust
+// Uses Redis
+let q1 = BroccoliQueue::builder("redis://localhost:6379").build().await?;
+
+// Uses RabbitMQ
+let q2 = BroccoliQueue::builder("amqp://guest:guest@localhost:5672").build().await?;
+
+// Uses SurrealDB (WebSocket)
+let q3 = BroccoliQueue::builder("ws://localhost:8000").build().await?;
+
+// Uses SurrealDB (in-memory, great for testing)
+let q4 = BroccoliQueue::builder("mem://").build().await?;
+```
+
+<Note>
+Only one broker feature can be enabled at a time in a single binary. If you need multiple brokers, compile separate binaries or use a configuration file to choose the broker at runtime.
+</Note>
+
+## Choosing a Broker
+
+<CardGroup>
+  <Card title="Redis" icon="leaf">
+    Choose Redis if you need:
+    - High throughput and low latency
+    - Existing Redis infrastructure
+    - Development/testing with minimal setup
+    - Fairness queuing with round-robin
+  </Card>
+  <Card title="RabbitMQ" icon="rabbit">
+    Choose RabbitMQ if you need:
+    - Message durability and persistence
+    - Enterprise reliability guarantees
+    - Complex routing and exchange patterns
+    - Dead-letter queues out of the box
+  </Card>
+  <Card title="SurrealDB" icon="database">
+    Choose SurrealDB if you need:
+    - Embedded or serverless deployments
+    - Flexibility of a document database
+    - Polyglot environment with SurrealDB
+    - In-memory queues for testing
+  </Card>
+</CardGroup>

@@ -1,0 +1,62 @@
+---
+title: "Broccoli: Async Message Queue Library for Rust"
+sidebarTitle: "Introduction"
+description: "Broccoli is a type-safe, async-first message queue for Rust with Redis, RabbitMQ, and SurrealDB backends, retries, scheduling, and concurrent workers."
+---
+
+Broccoli is a robust, async-first message queue library designed for Rust developers who want Celery-style task processing but with the performance and type safety of Rust. Whether you're building microservices, background job systems, or distributed task processors, Broccoli provides a modern, ergonomic API built on top of proven message brokers. It supports Redis, RabbitMQ, and SurrealDB backends, allowing you to choose the broker that best fits your infrastructure while maintaining a consistent, type-safe interface.
+
+## Get Started
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="bolt" href="/quickstart">
+    Build a working producer and consumer in minutes
+  </Card>
+  <Card title="Installation" icon="download" href="/installation">
+    Add Broccoli to your Cargo.toml with your preferred broker
+  </Card>
+  <Card title="Queue Concepts" icon="layer-group" href="/concepts/queue">
+    Learn about queues, messages, handlers, and retry strategies
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/broccoli-queue">
+    Complete API documentation for the broccoli_queue crate
+  </Card>
+</CardGroup>
+
+## Key Features
+
+- **Asynchronous Processing** — Built on Tokio with full async/await support for non-blocking message handling
+- **Multiple Brokers** — Choose from Redis (default), RabbitMQ, or SurrealDB backends
+- **Type-Safe Messages** — Serialize/deserialize messages using serde with full compile-time type safety
+- **Configurable Retries** — Customize retry strategies and maximum attempts for failed messages
+- **Connection Pooling** — Automatic connection pooling for efficient resource utilization
+- **Message Scheduling** — Schedule messages for delayed delivery with flexible scheduling options
+- **Fairness Queuing** — Process messages fairly across different disambiguators
+- **Batch Operations** — Publish and consume messages in batches for better performance
+- **Management API** — Monitor queue status and introspect queue metrics (with management feature)
+- **Flexible Processing Patterns** — Simple handlers or advanced patterns with success/error callbacks
+
+## Installation
+
+Add Broccoli to your `Cargo.toml`:
+
+```toml
+[dependencies]
+broccoli_queue = "0.4.6"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+```
+
+<Note>
+  Broccoli requires Rust edition 2021 or later and the Tokio async runtime. At least one broker feature (redis, rabbitmq, or surrealdb) must be enabled for the crate to compile.
+</Note>
+
+## Why Broccoli?
+
+If you're familiar with Celery, Broccoli brings that familiar workflow to Rust. You get:
+
+- **Performance** — Native Rust with zero-cost abstractions
+- **Type Safety** — Compile-time message validation
+- **Flexibility** — Multiple broker backends with a unified API
+- **Async First** — Built for modern async Rust with Tokio
+- **Production Ready** — Connection pooling, retries, scheduling, and error handling out of the box

@@ -1,0 +1,418 @@
+---
+title: "BroccoliError — Error Types Reference"
+sidebarTitle: "BroccoliError"
+description: "Complete reference for all BroccoliError variants returned by Broccoli operations, with explanations, examples, and pattern matching guidance."
+---
+
+All fallible operations in Broccoli return `Result<T, BroccoliError>`. The error type implements `thiserror::Error` and `std::error::Error`, providing rich error context and seamless integration with Rust error handling ecosystems.
+
+## Error Enum Definition
+
+```rust
+pub enum BroccoliError {
+    Broker(String),
+    BrokerNonIdempotentOp(String),
+    BrokerNonIdempotentRetriableOp(String),
+    Publish(String),
+    Consume(String),
+    Acknowledge(String),
+    Reject(String),
+    Cancel(String),
+    GetMessagePosition(String),
+    Serialization(serde_json::Error),
+    #[cfg(feature = "redis")]
+    Redis(redis::RedisError),
+    #[cfg(feature = "surrealdb")]
+    SurrealDB(surrealdb::Error),
+    Job(String),
+    QueueStatus(String),
+    ConnectionTimeout(u32),
+    NotImplemented,
+}
+```
+
+## Error Variants
+
+<Accordion title="Broker(String)">
+Represents errors that occur during broker operations, typically related to connection and pool management.
+
+**When it occurs:**
+- Failed to establish initial connection to the broker
+- Connection pool initialization failed
+- Transport-level communication errors
+
+**Example:**
+```rust
+match queue.consume::<MyMessage>("topic", None).await {
+    Err(BroccoliError::Broker(msg)) => {
+        eprintln!("Broker connection error: {}", msg);
+        // Might indicate Redis server is down or unreachable
+    }
+    _ => {}
+}
+```
+</Accordion>
+
+<Accordion title="BrokerNonIdempotentOp(String)">
+Errors that occur during broker operations when concurrent reads create conflicts. This is non-retriable and specific to SurrealDB.
+
+**When it occurs:**
+- Multiple concurrent reads on the same topic/table in SurrealDB
+- Read conflicts that cannot be automatically resolved
+
+**Example:**
+```rust
+match queue.consume::<MyMessage>("topic", None).await {
+    Err(BroccoliError::BrokerNonIdempotentOp(msg)) => {
+        eprintln!("Concurrency read conflict (non-retriable): {}", msg);
+        // Application should handle with backoff or redesign
+    }
+    _ => {}
+}
+```
+</Accordion>
+
+<Accordion title="BrokerNonIdempotentRetriableOp(String)">
+Errors from concurrent broker operations that are retriable. Specific to SurrealDB write conflicts.
+
+**When it occurs:**
+- Multiple concurrent writes to the same table in SurrealDB
+- Transactional conflicts that can be retried
+
+**Example:**
+```rust
+match queue.publish("topic", None, &message, None).await {
+    Err(BroccoliError::BrokerNonIdempotentRetriableOp(msg)) => {
+        eprintln!("Write conflict (retriable): {}", msg);
+        // Safe to retry the operation
+    }
+    _ => {}
+}
+```
+</Accordion>
+
+<Accordion title="Publish(String)">
+Errors that occur during message publishing to the queue.
+
+**When it occurs:**
+- Failed to send message to broker
+- Message serialization errors during publish
+- Broker rejected the message
+
+**Example:**
+```rust
+match queue.publish("orders", None, &order, None).await {
+    Err(BroccoliError::Publish(msg)) => {
+        eprintln!("Failed to publish order: {}", msg);
+        // Consider retrying or storing for later
+    }
+    Ok(published_msg) => println!("Order published with ID: {}", published_msg.task_id),
+}
+```
+</Accordion>
+
+<Accordion title="Consume(String)">
+Errors that occur during message consumption from the queue.
+
+**When it occurs:**
+- Failed to retrieve message from broker
+- Message deserialization failed
+- Timeout waiting for messages
+
+**Example:**
+```rust
+match queue.consume::<MyMessage>("topic", None).await {
+    Err(BroccoliError::Consume(msg)) => {
+        eprintln!("Failed to consume message: {}", msg);
+        // Might indicate connection drop or malformed message in queue
+    }
+    Ok(msg) => process_message(msg),
+}
+```
+</Accordion>
+
+<Accordion title="Acknowledge(String)">
+Errors that occur when acknowledging (committing) message processing.
+
+**When it occurs:**
+- Failed to remove message from processing queue
+- Message was already acknowledged
+- Broker communication failed during ack
+
+**Example:**
+```rust
+match queue.acknowledge("topic", message).await {
+    Err(BroccoliError::Acknowledge(msg)) => {
+        eprintln!("Failed to acknowledge message: {}", msg);
+        // Message remains in processing queue; consider retry or manual cleanup
+    }
+    Ok(_) => println!("Message acknowledged successfully"),
+}
+```
+</Accordion>
+
+<Accordion title="Reject(String)">
+Errors that occur when rejecting a message (moving it back to queue or failed queue).
+
+**When it occurs:**
+- Failed to re-queue rejected message
+- Failed to move message to failed queue
+- Broker communication failed during reject
+
+**Example:**
+```rust
+match queue.reject("topic", message).await {
+    Err(BroccoliError::Reject(msg)) => {
+        eprintln!("Failed to reject message: {}", msg);
+        // Message processing state may be inconsistent
+    }
+    Ok(_) => println!("Message rejected and re-queued"),
+}
+```
+</Accordion>
+
+<Accordion title="Cancel(String)">
+Errors that occur when canceling (deleting) a message from the queue.
+
+**When it occurs:**
+- Failed to remove message from queue
+- Message ID not found
+- Broker communication failed
+
+**Example:**
+```rust
+match queue.cancel("topic", message_id).await {
+    Err(BroccoliError::Cancel(msg)) => {
+        eprintln!("Failed to cancel message: {}", msg);
+        // Message may still be in queue
+    }
+    Ok(_) => println!("Message canceled"),
+}
+```
+</Accordion>
+
+<Accordion title="GetMessagePosition(String)">
+Errors that occur when retrieving a message's position in the queue.
+
+**When it occurs:**
+- Failed to look up message position
+- Feature not supported by broker (e.g., RabbitMQ)
+- Message not found in queue
+
+**Example:**
+```rust
+match queue.get_message_position("topic", message_id).await {
+    Err(BroccoliError::GetMessagePosition(msg)) => {
+        eprintln!("Cannot get message position: {}", msg);
+        // Some brokers don't support position tracking
+    }
+    Ok(position) => println!("Message is at position {}", position),
+}
+```
+</Accordion>
+
+<Accordion title="Serialization(serde_json::Error)">
+JSON serialization/deserialization errors. Automatically converts from `serde_json::Error`.
+
+**When it occurs:**
+- Message payload cannot be serialized to JSON
+- JSON response cannot be parsed
+- Type mismatch during deserialization
+
+**Example:**
+```rust
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Message {
+    id: i32,
+}
+
+match queue.publish("topic", None, &Message { id: 42 }, None).await {
+    Err(BroccoliError::Serialization(err)) => {
+        eprintln!("JSON error: {}", err);
+        // Check that your struct implements Serialize/Deserialize correctly
+    }
+    _ => {}
+}
+```
+</Accordion>
+
+<Accordion title="Redis(redis::RedisError)" feature="redis">
+Redis-specific errors. Only available with the `redis` feature.
+
+**When it occurs:**
+- Redis command execution failed
+- Connection lost to Redis
+- Redis protocol error
+
+**Example:**
+```rust
+match queue.consume::<MyMessage>("topic", None).await {
+    Err(BroccoliError::Redis(err)) => {
+        eprintln!("Redis error: {}", err);
+        // Redis-specific problem; check Redis server logs
+    }
+    _ => {}
+}
+```
+</Accordion>
+
+<Accordion title="SurrealDB(surrealdb::Error)" feature="surrealdb">
+SurrealDB-specific errors. Only available with the `surrealdb` feature.
+
+**When it occurs:**
+- SurrealDB query execution failed
+- Connection lost to SurrealDB
+- SurrealDB protocol error
+
+**Example:**
+```rust
+let queue = BroccoliQueue::builder_with(db).build().await?;
+
+match queue.consume::<MyMessage>("topic", None).await {
+    Err(BroccoliError::SurrealDB(err)) => {
+        eprintln!("SurrealDB error: {}", err);
+        // SurrealDB-specific problem
+    }
+    _ => {}
+}
+```
+</Accordion>
+
+<Accordion title="Job(String)">
+Errors that occur during job processing in handlers.
+
+**When it occurs:**
+- Handler function returned an error
+- Message processing logic failed
+- External service call failed during job execution
+
+**Example:**
+```rust
+// In a message handler
+queue.process_messages::<Task>("jobs", None, None, |msg| async move {
+    match execute_task(&msg.payload).await {
+        Ok(_) => Ok(()),
+        Err(e) => Err(BroccoliError::Job(format!("Task failed: {}", e))),
+    }
+}).await?;
+```
+</Accordion>
+
+<Accordion title="QueueStatus(String)">
+Errors that occur when retrieving queue status. Requires the `management` feature.
+
+**When it occurs:**
+- Failed to query queue size/status
+- Management API unavailable
+- Queue name not found
+
+**Example:**
+```rust
+match queue.queue_status("my_queue".to_string(), None).await {
+    Err(BroccoliError::QueueStatus(msg)) => {
+        eprintln!("Cannot get queue status: {}", msg);
+        // Management feature may not be enabled
+    }
+    Ok(status) => println!("Queue has {} messages", status.size),
+}
+```
+</Accordion>
+
+<Accordion title="ConnectionTimeout(u32)">
+Timeout errors after N retry attempts. The inner value is the number of retries.
+
+**When it occurs:**
+- Connection attempts exceeded the timeout threshold
+- Broker unresponsive after multiple retries
+
+**Example:**
+```rust
+match queue.consume::<MyMessage>("topic", None).await {
+    Err(BroccoliError::ConnectionTimeout(retries)) => {
+        eprintln!("Connection timed out after {} retries", retries);
+        // Broker may be temporarily unavailable
+    }
+    _ => {}
+}
+```
+</Accordion>
+
+<Accordion title="NotImplemented">
+Error indicating a feature is not available for the current broker.
+
+**When it occurs:**
+- Calling `get_message_position` on RabbitMQ (position tracking not supported)
+- Using a feature with an incompatible broker
+- Calling a method when required feature flag is disabled
+
+**Example:**
+```rust
+match queue.get_message_position("topic", msg_id).await {
+    Err(BroccoliError::NotImplemented) => {
+        eprintln!("Message position tracking not supported for this broker");
+        // Switch brokers or use alternative approach
+    }
+    Ok(pos) => println!("Position: {}", pos),
+}
+```
+</Accordion>
+
+## Pattern Matching Examples
+
+### Basic Error Handling
+
+```rust
+match queue.consume::<MyMessage>("topic", None).await {
+    Ok(msg) => println!("Received: {:?}", msg),
+    Err(BroccoliError::Consume(msg)) => eprintln!("Consume error: {}", msg),
+    Err(BroccoliError::ConnectionTimeout(retries)) => {
+        eprintln!("Timed out after {} retries", retries)
+    }
+    Err(e) => eprintln!("Other error: {}", e),
+}
+```
+
+### Fallible Operations in Handlers
+
+```rust
+queue.process_messages::<Task>("tasks", Some(5), None, 
+    |msg: BrokerMessage<Task>| async move {
+        match process_task(&msg.payload).await {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                eprintln!("Task {} failed: {}", msg.task_id, e);
+                Err(BroccoliError::Job(e.to_string()))
+            }
+        }
+    }
+).await?;
+```
+
+### Distinguishing Retriable Errors
+
+```rust
+async fn publish_with_retry(
+    queue: &BroccoliQueue,
+    msg: &MyMessage,
+) -> Result<String, BroccoliError> {
+    let mut attempts = 0;
+    
+    loop {
+        match queue.publish("topic", None, msg, None).await {
+            Ok(published) => return Ok(published.task_id.to_string()),
+            Err(BroccoliError::BrokerNonIdempotentRetriableOp(e)) => {
+                attempts += 1;
+                if attempts >= 3 {
+                    return Err(BroccoliError::BrokerNonIdempotentRetriableOp(e));
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+```
+
+<Tip>
+`BroccoliError` implements `From<serde_json::Error>` and `From<redis::RedisError>` (with redis feature), so you can use the `?` operator to automatically convert these errors. Additionally, all error variants implement `thiserror::Error`, making them compatible with error handling libraries like `anyhow` and `eyre`.
+</Tip>

@@ -1,0 +1,179 @@
+---
+title: "Installing Broccoli Queue in Your Rust Project"
+sidebarTitle: "Installation"
+description: "Add broccoli_queue to your Cargo.toml, choose a broker backend feature, and configure async runtime dependencies for your Rust project."
+---
+
+Installing Broccoli is straightforward: add the crate to your `Cargo.toml`, select your preferred broker backend, and configure your async runtime. This page covers all the setup options and feature combinations.
+
+## Basic Installation
+
+Add Broccoli and its required dependencies to your `Cargo.toml`:
+
+```toml
+[dependencies]
+broccoli_queue = "0.4.6"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+```
+
+By default, the `redis` feature is enabled. Choose your broker backend using feature flags:
+
+## Broker Selection
+
+<Tabs>
+<Tab title="Redis (Default)">
+Redis is the default broker backend. No extra configuration needed:
+
+```toml
+[dependencies]
+broccoli_queue = { version = "0.4.6", features = ["redis"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+```
+
+**Requirements:**
+- Redis server running (default: `localhost:6379`)
+- Optional: Redis with auth enabled
+</Tab>
+
+<Tab title="RabbitMQ">
+To use RabbitMQ as your message broker:
+
+```toml
+[dependencies]
+broccoli_queue = { version = "0.4.6", features = ["rabbitmq"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+```
+
+**Requirements:**
+- RabbitMQ server running (default: `localhost:5672`)
+- For message scheduling: install the [delayed-exchange plugin](https://www.rabbitmq.com/blog/2015/04/16/scheduling-messages-with-rabbitmq)
+</Tab>
+
+<Tab title="SurrealDB">
+To use SurrealDB as your message broker:
+
+```toml
+[dependencies]
+broccoli_queue = { version = "0.4.6", features = ["surrealdb"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+```
+
+**Requirements:**
+- SurrealDB server running (default: `ws://localhost:8000`)
+- Network connectivity to your SurrealDB instance
+</Tab>
+
+<Tab title="Multiple Brokers">
+Enable multiple broker backends in a single project:
+
+```toml
+[dependencies]
+broccoli_queue = { version = "0.4.6", features = ["redis", "rabbitmq", "surrealdb"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+```
+
+This allows your application to support multiple broker types, useful for multi-tenant systems or gradual migrations.
+</Tab>
+
+<Tab title="Management API">
+To enable queue monitoring and status introspection (requires a broker feature):
+
+```toml
+[dependencies]
+broccoli_queue = { version = "0.4.6", features = ["redis", "management"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+```
+
+The management feature adds the `queue_status()` method and `QueueStatus` introspection.
+</Tab>
+</Tabs>
+
+## Required Runtime Dependencies
+
+All Broccoli applications require these dependencies:
+
+```toml
+# Async runtime (required)
+tokio = { version = "1", features = ["full"] }
+
+# Serialization (required for message payloads)
+serde = { version = "1", features = ["derive"] }
+
+# Optional but recommended
+chrono = { version = "0.4", features = ["serde"] }  # For timestamps
+uuid = { version = "1", features = ["v4", "serde"] } # For unique IDs
+```
+
+## Minimum Rust Version
+
+Broccoli requires Rust edition 2021 or later. Verify your `Cargo.toml`:
+
+```toml
+[package]
+edition = "2021"
+```
+
+## Compilation Requirements
+
+<Warning>
+At least one broker feature (redis, rabbitmq, or surrealdb) must be enabled. The crate will fail to compile without a broker backend:
+
+```
+error: You must enable at least one of the following features: redis, rabbitmq, surrealdb
+```
+
+This is enforced at compile time to prevent misconfiguration.
+</Warning>
+
+## Optional Features
+
+<Note>
+The `management` feature is optional and provides queue introspection capabilities:
+
+- `queue_status()` — Get detailed queue status including size and state
+- `QueueStatus` — Query queue metrics and monitor processing
+
+Enable it with any broker feature:
+```toml
+broccoli_queue = { version = "0.4.6", features = ["redis", "management"] }
+```
+</Note>
+
+## Verify Installation
+
+Create a minimal test to verify your setup:
+
+```rust
+use broccoli_queue::queue::BroccoliQueue;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let queue = BroccoliQueue::builder("redis://localhost:6379")
+        .build()
+        .await?;
+
+    println!("✓ Queue initialized successfully");
+    Ok(())
+}
+```
+
+Run with `cargo run` to verify your broker is accessible and Broccoli is correctly configured.
+
+## Troubleshooting
+
+**Compilation error about missing broker features:**
+- Add at least one of `redis`, `rabbitmq`, or `surrealdb` to your features list
+
+**Connection refused errors:**
+- Verify your broker server is running and accessible at the configured URL
+- Check firewall rules and network connectivity
+
+**Version conflicts:**
+- Use compatible versions of Tokio (1.0+) and Rust (edition 2021+)
+- Run `cargo update` to resolve dependency conflicts

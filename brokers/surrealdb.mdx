@@ -1,0 +1,181 @@
+---
+title: "SurrealDB Broker for Broccoli Queue"
+sidebarTitle: "SurrealDB"
+description: "Use SurrealDB as the Broccoli message broker for embedded or remote deployments. Supports in-memory mode for testing and WebSocket connections."
+---
+
+The SurrealDB broker enables using SurrealDB as your message store, supporting both remote WebSocket connections and in-memory mode for testing. This flexible approach is ideal for prototyping, testing, and embedded deployments where you want a single data store.
+
+## Installation
+
+Enable the SurrealDB feature in your `Cargo.toml`:
+
+```toml
+broccoli_queue = { version = "0.4.6", default-features = false, features = ["surrealdb"] }
+```
+
+## Connection Modes
+
+SurrealDB broker supports multiple connection modes:
+
+### WebSocket (Remote)
+
+Connect to a remote SurrealDB instance via WebSocket:
+
+```rust
+use broccoli_queue::BroccoliQueue;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let queue = BroccoliQueue::builder("ws://localhost:8000")
+        .build()
+        .await?;
+
+    Ok(())
+}
+```
+
+**URL Format:**
+```
+ws://[user:password@]host:port[/path]
+wss://[user:password@]host:port[/path]  // Secure WebSocket
+```
+
+### In-Memory Mode (Testing)
+
+For unit tests and prototyping, use the in-memory mode:
+
+```rust
+use broccoli_queue::BroccoliQueue;
+
+#[tokio::test]
+async fn test_queue() -> Result<(), Box<dyn std::error::Error>> {
+    // In-memory instance, perfect for tests
+    let queue = BroccoliQueue::builder("mem://")
+        .build()
+        .await?;
+
+    queue.publish("test_queue", "test_payload", None).await?;
+    let message = queue.try_consume("test_queue", None).await?;
+    assert!(message.is_some());
+
+    Ok(())
+}
+```
+
+### With Existing Connection
+
+If you already have a SurrealDB connection, use `builder_with`:
+
+```rust
+use broccoli_queue::BroccoliQueue;
+use surrealdb::Surreal;
+
+let db = Surreal::new::<surrealdb::engine::any::Any>("mem://").await?;
+db.use_ns("my_namespace").use_db("my_database").run().await?;
+
+let queue = BroccoliQueue::builder_with(db)
+    .build()
+    .await?;
+```
+
+<Note>
+The `builder_with` method is only available with the `surrealdb` feature enabled and allows you to reuse an existing SurrealDB connection.
+</Note>
+
+## Running SurrealDB Locally
+
+### Using Docker
+
+Start a SurrealDB instance:
+
+```bash
+docker run --rm -p 8000:8000 \
+  surrealdb/surrealdb:latest \
+  start --log trace
+```
+
+The instance will be available at `ws://localhost:8000`.
+
+### With Persistence
+
+To persist data across container restarts:
+
+```bash
+docker run --rm \
+  -p 8000:8000 \
+  -v /path/to/data:/data \
+  surrealdb/surrealdb:latest \
+  start --log trace file:/data/db.surql
+```
+
+## Features
+
+### In-Memory Mode for Testing
+
+The in-memory mode is ideal for:
+- Unit testing queue logic
+- Integration tests without external dependencies
+- CI/CD pipelines
+- Local development
+
+```rust
+#[tokio::test]
+async fn test_message_processing() -> Result<(), Box<dyn std::error::Error>> {
+    let queue = BroccoliQueue::builder("mem://").build().await?;
+    
+    // Your queue tests here
+    Ok(())
+}
+```
+
+### Live Queries
+
+SurrealDB's live query capabilities allow efficient blocking consumption without polling.
+
+## Concurrency Considerations
+
+<Note>
+**Concurrent Read Limitations:** The SurrealDB broker may return `BrokerNonIdempotentOp` errors when multiple consumers attempt to read concurrently from the same topic. This is due to SurrealDB's transaction model. If you encounter this error, your application should implement retry logic or use a single consumer per topic.
+
+**Concurrent Writes:** Multiple publishers writing to the same topic may encounter `BrokerNonIdempotentRetriableOp` errors. Implement retry logic to handle these gracefully.
+</Note>
+
+Example retry pattern:
+
+```rust
+use broccoli_queue::error::BroccoliError;
+
+let mut message = None;
+let mut attempts = 0;
+let max_attempts = 3;
+
+while attempts < max_attempts {
+    match queue.try_consume("my_queue", None).await {
+        Ok(msg) => {
+            message = msg;
+            break;
+        }
+        Err(BroccoliError::Broker(e)) if e.contains("NonIdempotent") => {
+            attempts += 1;
+            if attempts < max_attempts {
+                tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+            }
+        }
+        Err(e) => return Err(e.into()),
+    }
+}
+```
+
+## Implementation Details
+
+The SurrealDB broker uses:
+- **KV storage engine:** `kv-mem` for in-memory mode (or persistent backend for remote)
+- **Live queries:** For efficient blocking consumption
+- **Transactions:** For atomic operations during message processing
+
+Queue structure in SurrealDB:
+- **Messages table:** Stores message payloads with metadata
+- **Queue entries:** Track message priority and scheduling
+- **Processing queue:** Temporarily holds messages being processed
+- **Failed queue:** Stores messages that exceeded retry limits

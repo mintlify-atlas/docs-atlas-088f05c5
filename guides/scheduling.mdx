@@ -1,0 +1,166 @@
+---
+title: "Scheduling and Delaying Message Delivery"
+sidebarTitle: "Scheduling"
+description: "Schedule messages for future delivery in Broccoli using delay or scheduled_at in PublishOptions. Requires enable_scheduling on the queue builder."
+---
+
+Broccoli supports two scheduling modes for controlling when messages become available for consumption: relative delays and absolute scheduled times. Both modes hold messages until their delivery time, then make them available for normal consumption.
+
+## Enabling Scheduling
+
+First, enable scheduling when building the queue:
+
+```rust
+use broccoli_queue::queue::BroccoliQueue;
+
+let queue = BroccoliQueue::builder("redis://localhost:6379")
+    .enable_scheduling(true)
+    .pool_connections(5)
+    .build()
+    .await?;
+```
+
+## Relative Delays
+
+Delay a message by a relative duration using `delay()`:
+
+```rust
+use broccoli_queue::queue::PublishOptions;
+use time::Duration;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct JobPayload {
+    id: String,
+    task_name: String,
+}
+
+let job = JobPayload {
+    id: "job-1".to_string(),
+    task_name: "process_data".to_string(),
+};
+
+// Deliver after 30 seconds
+let options = PublishOptions::builder()
+    .delay(Duration::seconds(30))
+    .build();
+
+queue.publish("jobs", None, &job, Some(options)).await?;
+```
+
+The message will not be available for consumption until 30 seconds from the publish time.
+
+## Absolute Scheduled Times
+
+Schedule a message for delivery at a specific point in time using `schedule_at()`:
+
+```rust
+use time::OffsetDateTime;
+
+// Schedule for 2 hours from now
+let schedule_time = OffsetDateTime::now_utc() + Duration::hours(2);
+let options = PublishOptions::builder()
+    .schedule_at(schedule_time)
+    .build();
+
+queue.publish("jobs", None, &job, Some(options)).await?;
+```
+
+## Complete Publishing Example
+
+Here's a complete example showing both immediate and delayed publishing:
+
+```rust
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let queue = BroccoliQueue::builder("redis://localhost:6380")
+        .failed_message_retry_strategy(Default::default())
+        .pool_connections(5)
+        .enable_scheduling(true)
+        .build()
+        .await?;
+
+    // Publish delayed jobs
+    let delayed_jobs = vec![
+        JobPayload {
+            id: "delayed-1".to_string(),
+            task_name: "process_data".to_string(),
+        },
+        JobPayload {
+            id: "delayed-2".to_string(),
+            task_name: "generate_report".to_string(),
+        },
+    ];
+
+    let options = PublishOptions {
+        delay: Some(Duration::seconds(10)),
+        scheduled_at: None,
+        ttl: None,
+        priority: None,
+    };
+
+    let published = queue
+        .publish_batch("jobs", None, delayed_jobs, Some(options))
+        .await?;
+
+    println!("Published {} delayed jobs", published.len());
+
+    // Publish immediate jobs
+    let immediate_jobs = vec![
+        JobPayload {
+            id: "immediate-1".to_string(),
+            task_name: "quick_task".to_string(),
+        },
+    ];
+
+    let published = queue
+        .publish_batch("jobs", None, immediate_jobs, None)
+        .await?;
+
+    println!("Published {} immediate jobs", published.len());
+
+    Ok(())
+}
+```
+
+## How Scheduled Messages Work
+
+Delayed and scheduled messages are held in a separate internal queue until their delivery time. When the scheduled time arrives, the message is automatically promoted to the main queue and becomes available for consumption like any other message.
+
+During the wait period, scheduled messages do not consume consumer worker slots, allowing your consumers to focus on immediately available work.
+
+<Warning>
+For RabbitMQ brokers, scheduling requires the `rabbitmq_delayed_message_exchange` plugin. Install it using the official RabbitMQ plugin documentation: https://www.rabbitmq.com/blog/2015/04/16/scheduling-messages-with-rabbitmq
+
+Without this plugin enabled, scheduling operations will fail.
+</Warning>
+
+<Note>
+The `delay` and `scheduled_at` fields are mutually exclusive. Specify only one in your `PublishOptions`. If both are set, `scheduled_at` takes precedence.
+</Note>
+
+## Imports Required
+
+Ensure you have the `time` crate imported for duration and datetime operations:
+
+```rust
+use time::{Duration, OffsetDateTime};
+```
+
+If this crate is not in your dependencies, add it to `Cargo.toml`:
+
+```toml
+[dependencies]
+time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
+```
+
+## Monitoring Scheduled Messages
+
+You can use the management API to check how many messages are scheduled across your queues:
+
+```rust
+let status = queue.queue_status("jobs".to_string(), None).await?;
+println!("Queue size: {}", status.size);  // Includes scheduled messages
+```
+
+Scheduled messages are counted in the total queue size but do not appear as "processing" until they are actually delivered and consumed.

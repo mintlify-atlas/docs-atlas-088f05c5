@@ -1,0 +1,108 @@
+---
+title: "How the BroccoliQueue Works: Architecture Overview"
+sidebarTitle: "Queue"
+description: "BroccoliQueue is the central interface in Broccoli. Learn how it wraps broker implementations, manages connection pools, and routes messages."
+---
+
+The `BroccoliQueue` struct is the single entrypoint for all queue operations in Broccoli. It abstracts away the underlying broker implementation and provides a unified, type-safe API for publishing and consuming messages. Whether you're using Redis, RabbitMQ, or SurrealDB as your message broker, the queue interface remains consistent.
+
+## Building a Queue
+
+Broccoli uses the builder pattern to construct a `BroccoliQueue`. This pattern allows you to configure connection pools, retry strategies, and scheduling behavior before building the queue instance.
+
+```rust
+use broccoli_queue::queue::BroccoliQueue;
+
+#[tokio::main]
+async fn main() {
+    let queue = BroccoliQueue::builder("redis://localhost:6379")
+        .pool_connections(5)
+        .failed_message_retry_strategy(Default::default())
+        .enable_scheduling(true)
+        .build()
+        .await
+        .unwrap();
+}
+```
+
+Key builder methods:
+
+- **`pool_connections(n)`** — Sets the number of connections in the connection pool (default: 10)
+- **`failed_message_retry_strategy(strategy)`** — Configures how many times failed messages are retried (default: 3 attempts)
+- **`enable_scheduling(bool)`** — Enables scheduled message delivery (default: false)
+
+## Message Lifecycle
+
+Messages in Broccoli move through three main phases:
+
+<Steps>
+  <Step title="Publish">
+    You publish a message to a named topic using `queue.publish()`. The queue assigns a unique `task_id` and routes the message to the main queue.
+  </Step>
+  <Step title="Consume">
+    A consumer calls `queue.consume()` or `queue.try_consume()` to retrieve a message from the main queue. On consumption, the message is moved to the **processing queue**.
+  </Step>
+  <Step title="Acknowledge or Reject">
+    After processing, the consumer either:
+    - **Acknowledges** the message — removes it from the processing queue permanently
+    - **Rejects** the message — moves it to the failed queue (if retries are exhausted) or back to the main queue for retry
+  </Step>
+</Steps>
+
+## Clone and Share Safely
+
+`BroccoliQueue` is `Clone` and backed by `Arc<Box<dyn Broker>>`. This means you can safely share a single queue instance across multiple async tasks without cloning overhead:
+
+```rust
+let queue = BroccoliQueue::builder("redis://localhost:6379")
+    .build()
+    .await
+    .unwrap();
+
+let queue_clone = queue.clone(); // Cheap Arc clone
+
+tokio::spawn(async move {
+    queue_clone.publish("jobs", None, &my_message, None).await.ok();
+});
+```
+
+## Broker Abstraction Layer
+
+`BroccoliQueue` holds a boxed `Broker` trait object. At build time, the broker implementation is selected based on the URL scheme prefix:
+
+| URL Scheme | Broker Implementation | Feature |
+|---|---|---|
+| `redis://` | RedisBroker | `redis` (default) |
+| `amqp://` | RabbitMQBroker | `rabbitmq` |
+| `ws://` or `mem://` | SurrealDBBroker | `surrealdb` |
+
+You don't need to specify which broker to use—Broccoli automatically detects it from the connection URL:
+
+```rust
+// Automatically uses RedisBroker
+let queue1 = BroccoliQueue::builder("redis://localhost:6379").build().await?;
+
+// Automatically uses RabbitMQBroker
+let queue2 = BroccoliQueue::builder("amqp://localhost:5672").build().await?;
+
+// Automatically uses SurrealDBBroker
+let queue3 = BroccoliQueue::builder("ws://localhost:8000").build().await?;
+```
+
+<Note>
+When the `management` feature is enabled, the broker must also implement the `QueueManagement` trait, which provides methods for querying queue status and metrics. This is automatically enforced at build time.
+</Note>
+
+## Queue Operations
+
+The queue supports several key operations:
+
+- **`publish(topic, disambiguator, message, options)`** — Publish a single message
+- **`publish_batch(topic, disambiguator, messages, options)`** — Publish multiple messages at once
+- **`consume(topic, options)`** — Blocking consume; waits for a message
+- **`try_consume(topic, options)`** — Non-blocking consume; returns `None` if queue is empty
+- **`try_consume_batch(topic, batch_size, options)`** — Non-blocking batch consume
+- **`acknowledge(topic, message)`** — Mark a message as successfully processed
+- **`reject(topic, message)`** — Reject a message; triggers retry or move to failed queue
+- **`process_messages(topic, concurrency, handler)`** — High-level API that continuously consumes and processes messages with automatic retry
+- **`size(queue_name)`** — Get the current queue size(s)

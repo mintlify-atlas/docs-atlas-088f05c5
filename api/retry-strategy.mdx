@@ -1,0 +1,309 @@
+---
+title: "RetryStrategy — Failed Message Retry Configuration"
+sidebarTitle: "RetryStrategy"
+description: "Reference for RetryStrategy: configure automatic retry behavior for failed messages including maximum attempts and whether retries are enabled."
+---
+
+RetryStrategy controls how the queue handles messages that fail during processing. It defines whether failed messages should be automatically retried and how many times before moving them to a dead-letter (failed) queue.
+
+## Structure
+
+```rust
+pub struct RetryStrategy {
+    pub retry_failed: bool,
+    pub attempts: Option<u8>,
+}
+```
+
+## Default Values
+
+The default `RetryStrategy` is:
+
+```rust
+RetryStrategy {
+    retry_failed: true,      // Automatically retry failed messages
+    attempts: Some(3),       // Up to 3 retry attempts
+}
+```
+
+## Fields
+
+<ParamField name="retry_failed" type="bool">
+Whether failed messages should be automatically retried or immediately moved to the failed queue.
+
+- `true` (default): Failed messages are re-queued for retry up to the configured number of attempts
+- `false`: Failed messages are immediately moved to the `{topic}_failed` queue without retrying
+
+**Default:** `true`
+
+**Example:**
+```rust
+RetryStrategy {
+    retry_failed: true,  // Retry on failure
+    ..Default::default()
+}
+```
+</ParamField>
+
+<ParamField name="attempts" type="Option<u8>">
+Maximum number of times a message can be retried after initial failure. Once this limit is reached, the message is moved to the failed queue.
+
+- `Some(n)`: Retry up to `n` times
+- `None`: Treated as `Some(3)` by default
+
+**Default:** `Some(3)`
+
+**Example:**
+```rust
+RetryStrategy {
+    attempts: Some(5),   // Allow 5 retry attempts
+    ..Default::default()
+}
+```
+
+<Note>
+The `attempts` field limits retries only. The message is first attempted once normally, then retried up to this many additional times. So `attempts: Some(3)` means the message can be processed up to 4 times total (1 initial + 3 retries).
+</Note>
+</ParamField>
+
+## Constructors
+
+<ParamField name="RetryStrategy::new" type="method">
+`pub const fn new() -> Self`
+
+Creates a new `RetryStrategy` with default settings (retry enabled, 3 attempts).
+
+**Returns:** A new `RetryStrategy` instance with default configuration
+
+**Example:**
+```rust
+let strategy = RetryStrategy::new();
+// Equivalent to: RetryStrategy { retry_failed: true, attempts: Some(3) }
+```
+</ParamField>
+
+## Builder Methods
+
+<ParamField name="with_attempts" type="method">
+`pub const fn with_attempts(mut self, attempts: u8) -> Self`
+
+Sets the maximum number of retry attempts.
+
+**Arguments:**
+- `attempts: u8` — Maximum number of times a message will be retried
+
+**Returns:** The updated `RetryStrategy` instance
+
+**Example:**
+```rust
+let strategy = RetryStrategy::new().with_attempts(5);
+// Allows up to 5 retry attempts (6 total attempts including initial)
+```
+</ParamField>
+
+<ParamField name="retry_failed" type="method">
+`pub const fn retry_failed(mut self, retry_failed: bool) -> Self`
+
+Enables or disables automatic retrying of failed messages.
+
+**Arguments:**
+- `retry_failed: bool` — If true, retry failed messages; if false, move directly to failed queue
+
+**Returns:** The updated `RetryStrategy` instance
+
+**Example:**
+```rust
+let strategy = RetryStrategy::new()
+    .retry_failed(false);
+// Disable retries; failed messages go directly to the failed queue
+```
+</ParamField>
+
+## Queue Builder Integration
+
+Set the retry strategy when building the `BroccoliQueue`:
+
+```rust
+let queue = BroccoliQueue::builder("redis://localhost:6379")
+    .failed_message_retry_strategy(
+        RetryStrategy::new().with_attempts(5)
+    )
+    .build()
+    .await?;
+```
+
+## Using Default
+
+You can also pass `Default::default()` to use the standard retry configuration:
+
+```rust
+let queue = BroccoliQueue::builder("redis://localhost:6379")
+    .failed_message_retry_strategy(Default::default())
+    .build()
+    .await?;
+// Equivalent to RetryStrategy { retry_failed: true, attempts: Some(3) }
+```
+
+## Retry Flow
+
+When a message is rejected (via `queue.reject()` or by returning `Err` from a handler):
+
+<Steps>
+<Step title="Message fails">
+A message handler returns an error or you explicitly call `reject()`.
+</Step>
+<Step title="Check retry count">
+The broker checks if the message's attempt count is less than the configured `attempts` limit.
+</Step>
+<Step title="Retry or fail">
+- If attempts remain and `retry_failed: true`: Message is re-queued to the main queue for retry
+- Otherwise: Message is moved to `{topic}_failed` queue (dead-letter queue)
+</Step>
+<Step title="Final state">
+Failed messages in `{topic}_failed` can be inspected, logged, or manually reprocessed using management APIs.
+</Step>
+</Steps>
+
+## Complete Examples
+
+### Example 1: Aggressive Retries
+
+```rust
+let strategy = RetryStrategy::new().with_attempts(10);
+
+let queue = BroccoliQueue::builder("redis://localhost:6379")
+    .failed_message_retry_strategy(strategy)
+    .build()
+    .await?;
+
+// Messages can now be retried up to 10 times before moving to failed queue
+```
+
+### Example 2: No Retries (Fail Fast)
+
+```rust
+let strategy = RetryStrategy::new().retry_failed(false);
+
+let queue = BroccoliQueue::builder("redis://localhost:6379")
+    .failed_message_retry_strategy(strategy)
+    .build()
+    .await?;
+
+// Failed messages are immediately moved to the failed queue
+```
+
+### Example 3: Conservative Retries (1 attempt)
+
+```rust
+let strategy = RetryStrategy::new().with_attempts(1);
+
+let queue = BroccoliQueue::builder("redis://localhost:6379")
+    .failed_message_retry_strategy(strategy)
+    .build()
+    .await?;
+
+// Messages get 1 initial attempt + 1 retry = 2 total attempts
+```
+
+### Example 4: Default Configuration
+
+```rust
+let queue = BroccoliQueue::builder("redis://localhost:6379")
+    .failed_message_retry_strategy(Default::default())
+    .build()
+    .await?;
+
+// Uses default: retry_failed=true, attempts=3
+// Messages get 1 initial + 3 retries = 4 total attempts
+```
+
+### Example 5: Building from Scratch
+
+```rust
+let strategy = RetryStrategy {
+    retry_failed: true,
+    attempts: Some(7),
+};
+
+let queue = BroccoliQueue::builder("redis://localhost:6379")
+    .failed_message_retry_strategy(strategy)
+    .build()
+    .await?;
+```
+
+## Use Cases
+
+### High-Reliability Tasks (Retryable Errors)
+
+For tasks that may fail due to temporary issues (network, rate limits, transient services):
+
+```rust
+let strategy = RetryStrategy::new().with_attempts(5);
+
+let queue = BroccoliQueue::builder(broker_url)
+    .failed_message_retry_strategy(strategy)
+    .build()
+    .await?;
+
+queue.process_messages("api_calls", None, None, |msg| async move {
+    // Might fail due to network; will be retried up to 5 times
+    http_client.get(&msg.payload.url).await?;
+    Ok(())
+}).await?;
+```
+
+### Non-Retriable Tasks (Fail Fast)
+
+For tasks that should not be retried (e.g., validation errors, invalid data):
+
+```rust
+let strategy = RetryStrategy::new().retry_failed(false);
+
+let queue = BroccoliQueue::builder(broker_url)
+    .failed_message_retry_strategy(strategy)
+    .build()
+    .await?;
+
+queue.process_messages("data_processing", None, None, |msg| async move {
+    // Invalid data should fail immediately, not retry
+    validate_and_process(&msg.payload)?;
+    Ok(())
+}).await?;
+```
+
+### Gradual Backoff (Moderate Retries)
+
+For tasks with occasional failures that benefit from retrying:
+
+```rust
+let strategy = RetryStrategy::new().with_attempts(3);
+
+let queue = BroccoliQueue::builder(broker_url)
+    .failed_message_retry_strategy(strategy)
+    .build()
+    .await?;
+
+queue.process_messages("notifications", None, None, |msg| async move {
+    // Send notification; might fail, so retry a few times
+    send_notification(&msg.payload).await?;
+    Ok(())
+}).await?;
+```
+
+## Monitoring Failed Messages
+
+Monitor the count and details of messages that have exhausted retries:
+
+```rust
+// Get size of the main queue
+let sizes = queue.size("tasks").await?;
+println!("Active: {}", sizes.get("tasks").unwrap_or(&0));
+
+// Get size of the failed queue
+let failed_sizes = queue.size("tasks_failed").await?;
+println!("Failed: {}", failed_sizes.get("tasks_failed").unwrap_or(&0));
+```
+
+<Tip>
+Set `retry_failed: false` for non-retriable jobs (validation failures, bad data) to avoid wasting resources on retries that will never succeed. Reserve retries for transient failures (network issues, temporary service unavailability).
+</Tip>
