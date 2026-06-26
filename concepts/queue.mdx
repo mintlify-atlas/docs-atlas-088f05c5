@@ -100,9 +100,12 @@ The queue supports several key operations:
 - **`publish(topic, disambiguator, message, options)`** — Publish a single message
 - **`publish_batch(topic, disambiguator, messages, options)`** — Publish multiple messages at once
 - **`consume(topic, options)`** — Blocking consume; waits for a message
-- **`try_consume(topic, options)`** — Non-blocking consume; returns `None` if queue is empty
-- **`try_consume_batch(topic, batch_size, options)`** — Non-blocking batch consume
+- **`try_consume(topic, options)`** — Non-blocking consume; returns `Option<BrokerMessage<T>>`
+- **`try_consume_batch(topic, batch_size, options)`** — Non-blocking batch consume; returns `Vec<BrokerMessage<T>>`
+- **`consume_batch(topic, batch_size, timeout, options)`** — Blocking batch consume with timeout
 - **`acknowledge(topic, message)`** — Mark a message as successfully processed
 - **`reject(topic, message)`** — Reject a message; triggers retry or move to failed queue
-- **`process_messages(topic, concurrency, handler)`** — High-level API that continuously consumes and processes messages with automatic retry
+- **`cancel(topic, message_id)`** — Cancel a message, removing it from the queue permanently
+- **`process_messages(topic, concurrency, consume_options, handler)`** — High-level API that continuously consumes and processes messages with automatic retry
+- **`process_messages_with_handlers(topic, concurrency, consume_options, message_handler, on_success, on_error)`** — Advanced message processor with custom success and error handlers
 - **`size(queue_name)`** — Get the current queue size(s)

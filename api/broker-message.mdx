@@ -37,16 +37,22 @@ pub struct BrokerMessage<T: Clone> {
 
 ## Type Constraints
 
-`BrokerMessage<T>` requires that `T` satisfies:
+The type parameter `T` must satisfy different bounds depending on usage:
 
+**For publishing (creating `BrokerMessage<T>`):**
+```rust
+T: Clone + serde::Serialize
+```
+
+**For consuming and processing (in handlers and message conversion):**
 ```rust
 T: Clone + serde::Serialize + serde::de::DeserializeOwned
 ```
 
-These constraints ensure your payload type can be:
-- Cloned (required for internal queue operations)
-- Serialized to JSON for storage and transmission
-- Deserialized from JSON when retrieved from the queue
+In practice, your message types should implement all three to work seamlessly with both publishing and consumption operations:
+- `Clone` is required for internal queue operations
+- `Serialize` is required to convert the payload to JSON for storage and transmission
+- `DeserializeOwned` is required to convert the payload back from JSON when retrieved from the queue
 
 ## Constructor
 

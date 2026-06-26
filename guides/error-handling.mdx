@@ -1,7 +1,7 @@
 ---
-title: "Error Handling and Message Recovery in Broccoli"
+title: "Error Handling and Message Recovery with Broccoli Queues"
 sidebarTitle: "Error Handling"
-description: "Handle message failures with BroccoliError variants, RetryStrategy configuration, failed queues, and custom on_error callbacks in Broccoli."
+description: "Handle message failures with BroccoliError types, retry strategies, failed queue monitoring, and custom error callbacks for production error handling."
 ---
 
 Broccoli uses a comprehensive error model with specific error types for different failure scenarios. Messages that fail processing can be automatically retried according to your `RetryStrategy`, and custom error handlers allow you to respond to failures.

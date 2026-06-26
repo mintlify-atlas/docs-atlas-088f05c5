@@ -1,7 +1,7 @@
 ---
-title: "Message Types and Lifecycle in Broccoli Queue"
+title: "Message Types and Complete Lifecycle in Broccoli Queue"
 sidebarTitle: "Messages"
-description: "Learn about BrokerMessage<T>, the type-safe message wrapper, including task_id, payload, attempts, and fairness keys."
+description: "Learn about BrokerMessage<T>, the type-safe message wrapper. Understand task_id, payload, attempts, and fairness keys in the queue lifecycle."
 ---
 
 Messages in Broccoli are strongly typed using the `BrokerMessage<T>` struct. This type-safe wrapper ensures that your payload data is automatically serialized, deserialized, and validated at both publish and consume time.
@@ -26,7 +26,7 @@ pub struct BrokerMessage<T: Clone> {
 | `task_id` | `uuid::Uuid` | Unique identifier assigned when the message is published. Useful for tracking and correlating messages across your system. |
 | `payload` | `T` | The actual message content. Must implement `Clone + Serialize + DeserializeOwned`. |
 | `attempts` | `u8` | Number of times the message has been processed. Incremented each time it is consumed. Helps track retry history. |
-| `disambiguator` | `Option<String>` | Optional fairness key (e.g., tenant ID, user ID, or job ID). Used for fairness queuing to prevent one producer from starving others. |
+| `disambiguator` | `Option<String>` | Optional fairness key (e.g., tenant ID, user ID, or job ID). Used for fairness queuing to prevent one producer from starving others. Passed via `publish()` and used by fairness consumption. |
 
 ## Creating a Message Type
 

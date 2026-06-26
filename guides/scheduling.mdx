@@ -1,7 +1,7 @@
 ---
-title: "Scheduling and Delaying Message Delivery"
+title: "Message Scheduling and Delayed Delivery in Broccoli Queues"
 sidebarTitle: "Scheduling"
-description: "Schedule messages for future delivery in Broccoli using delay or scheduled_at in PublishOptions. Requires enable_scheduling on the queue builder."
+description: "Schedule messages for future delivery using relative delays or absolute times with Broccoli's PublishOptions. Requires enable_scheduling."
 ---
 
 Broccoli supports two scheduling modes for controlling when messages become available for consumption: relative delays and absolute scheduled times. Both modes hold messages until their delivery time, then make them available for normal consumption.

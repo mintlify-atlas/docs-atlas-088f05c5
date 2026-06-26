@@ -1,5 +1,5 @@
 ---
-title: "Fairness Queuing with Per-Tenant Sub-Queues"
+title: "Fairness Queuing: Preventing Starvation with Per-Tenant Sub-Queues"
 sidebarTitle: "Fairness Queues"
 description: "Broccoli's fairness mode routes messages into per-disambiguator sub-queues, preventing producer starvation in shared environments."
 ---
@@ -73,14 +73,14 @@ Example for topic `"jobs"` and disambiguator `"tenant-123"`:
 To consume from fairness sub-queues, enable fairness in `ConsumeOptions`:
 
 ```rust
-use broccoli_queue::queue::{BroccoliQueue, ConsumeOptions};
+use broccoli_queue::queue::{BroccoliQueue, ConsumeOptionsBuilder};
 
 #[tokio::main]
 async fn main() {
     let queue = BroccoliQueue::builder("redis://localhost:6379").build().await?;
 
     // Enable fairness to consume from sub-queues
-    let options = ConsumeOptions::builder()
+    let options = ConsumeOptionsBuilder::new()
         .fairness(true)
         .build();
 

@@ -1,7 +1,7 @@
 ---
-title: "Consuming Messages from a Broccoli Queue"
+title: "Consume Messages with Concurrency and Error Handling"
 sidebarTitle: "Consuming"
-description: "Consume messages individually, in batches, or with concurrent workers using Broccoli's blocking, non-blocking, and process_messages APIs."
+description: "Consume messages with multiple patterns including blocking, non-blocking, and concurrent processing with Broccoli's flexible APIs and error handling."
 ---
 
 Broccoli provides multiple consumption patterns to handle different use cases: blocking consumption for simple scenarios, non-blocking consumption for polling loops, and high-level APIs for production systems with concurrent workers and error handling.
@@ -76,8 +76,8 @@ use time::Duration;
 
 let messages = queue.consume_batch::<JobPayload>(
     "jobs",
-    5,  // batch size
-    Duration::seconds(2),  // timeout
+    5,                       // batch size
+    Duration::seconds(2),    // timeout (time crate Duration)
     None
 ).await?;
 ```
@@ -158,10 +158,10 @@ let msg = queue.consume::<JobPayload>("jobs", Some(options)).await?;
 
 ### ConsumeOptions Explained
 
-- **auto_ack**: If `true`, message is automatically acknowledged immediately on consume (before processing). If `false`, you must manually call `acknowledge()` or `reject()`.
-- **fairness**: Enables consumption from fairness queues (for disambiguator-based fair distribution).
-- **consume_wait**: Duration to sleep between consume attempts. Allows the tokio runtime to interrupt `process_messages` loops via task abort.
-- **handler_ack**: If `true`, the message is automatically acknowledged after the handler succeeds. If `false`, acknowledgment is delegated to an external actor.
+- **auto_ack** (`Option<bool>`): If `true`, message is automatically acknowledged immediately on consume (before processing). If `false`, you must manually call `acknowledge()` or `reject()`. Default: `false`.
+- **fairness** (`Option<bool>`): Enables consumption from fairness queues (for disambiguator-based fair distribution). Default: `None`.
+- **consume_wait** (`Option<std::time::Duration>`): Duration to sleep between consume attempts. Allows the tokio runtime to interrupt `process_messages` loops via task abort. Default: `None`.
+- **handler_ack** (`Option<bool>`): If `true`, the message is automatically acknowledged after the handler succeeds. If `false`, acknowledgment is delegated to an external actor. Default: `true`.
 
 <Warning>
 If `auto_ack` is `true`, calling `acknowledge()` or `reject()` on the same message will return an error. Choose either automatic or manual acknowledgment per consumer.

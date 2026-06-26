@@ -1,5 +1,5 @@
 ---
-title: "RabbitMQ Broker for Broccoli Queue"
+title: "RabbitMQ Broker for Broccoli Queue: Enterprise AMQP Support"
 sidebarTitle: "RabbitMQ"
 description: "Use RabbitMQ as the Broccoli message broker via the AMQP protocol. Covers feature setup, connection URLs, exchange configuration, and scheduling."
 ---
@@ -11,18 +11,22 @@ Broccoli supports RabbitMQ as a message broker via the AMQP protocol through the
 Enable the RabbitMQ feature in your `Cargo.toml`:
 
 ```toml
+# RabbitMQ only
 broccoli_queue = { version = "0.4.6", default-features = false, features = ["rabbitmq"] }
+
+# Or with both RabbitMQ and Redis
+broccoli_queue = { version = "0.4.6", features = ["redis", "rabbitmq"] }
 ```
 
 <Note>
-When using RabbitMQ, you must disable default features since Redis is the default broker.
+When using only RabbitMQ, you must disable default features since Redis is the default broker. If you want both brokers available, you can list both features explicitly.
 </Note>
 
 ## Connection URL
 
 RabbitMQ connection URLs use the AMQP protocol format:
 
-```
+```plain
 amqp://[user:password@]host:port[/vhost]
 ```
 

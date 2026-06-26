@@ -1,7 +1,7 @@
 ---
-title: "Publishing Messages to a Broccoli Queue"
+title: "Publish Messages with Priority, TTL, and Scheduling"
 sidebarTitle: "Publishing"
-description: "Publish single messages or batches to any topic with optional priority, TTL, delay, and scheduled delivery using BroccoliQueue publish methods."
+description: "Publish single and batch messages to Broccoli queues with customizable priority levels, time-to-live, delays, and scheduled delivery."
 ---
 
 Broccoli provides two complementary methods for publishing messages: `publish` for individual messages and `publish_batch` for multiple messages in a single operation. Both methods accept optional configuration through `PublishOptions` to control message behavior such as priority, time-to-live, delays, and scheduled delivery.
@@ -11,7 +11,7 @@ Broccoli provides two complementary methods for publishing messages: `publish` f
 The two publish methods have the following signatures:
 
 ```rust
-async fn publish<T>(
+async fn publish<T: Clone + serde::Serialize + serde::de::DeserializeOwned>(
     &self,
     topic: &str,
     disambiguator: Option<String>,
@@ -19,16 +19,16 @@ async fn publish<T>(
     options: Option<PublishOptions>
 ) -> Result<BrokerMessage<T>, BroccoliError>
 
-async fn publish_batch<T>(
+async fn publish_batch<T: Clone + serde::Serialize + serde::de::DeserializeOwned>(
     &self,
     topic: &str,
     disambiguator: Option<String>,
-    messages: impl IntoIterator<Item=T>,
+    messages: impl IntoIterator<Item = T>,
     options: Option<PublishOptions>
 ) -> Result<Vec<BrokerMessage<T>>, BroccoliError>
 ```
 
-Both methods are generic over the message type `T`, which must implement `serde::Serialize` and `serde::Deserialize`. The methods return `BrokerMessage<T>` structs containing the assigned `task_id` and other metadata.
+Both methods are generic over the message type `T`, which must implement `Clone`, `serde::Serialize`, and `serde::de::DeserializeOwned`. The methods return `BrokerMessage<T>` structs containing the assigned `task_id` and other metadata.
 
 ## Publishing a Single Message
 
@@ -136,7 +136,7 @@ Scheduling must be enabled when building the queue with `.enable_scheduling(true
 
 ## Priority Levels
 
-Priority is specified as a number between 1 and 5, where 1 is the highest priority and 5 is the lowest:
+Priority is specified as a number between 1 and 5, where 1 is the highest priority and 5 is the lowest. If no priority is specified, the default value is 5 (lowest priority):
 
 ```rust
 // High priority message (processed first)

@@ -28,6 +28,9 @@ pub trait Broker: Send + Sync {
         -> Result<InternalBrokerMessage, BroccoliError>;
     async fn try_consume(&self, queue_name: &str, options: Option<ConsumeOptions>) 
         -> Result<Option<InternalBrokerMessage>, BroccoliError>;
+    async fn try_consume_batch(&self, queue_name: &str, batch_size: usize, 
+                               options: Option<ConsumeOptions>) 
+        -> Result<Vec<InternalBrokerMessage>, BroccoliError>;
     async fn acknowledge(&self, queue_name: &str, message: InternalBrokerMessage) 
         -> Result<(), BroccoliError>;
     async fn reject(&self, queue_name: &str, message: InternalBrokerMessage) 

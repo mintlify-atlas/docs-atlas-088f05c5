@@ -251,7 +251,7 @@ pub async fn consume_batch<T>(
     &self,
     topic: &str,
     batch_size: usize,
-    timeout: Duration,
+    timeout: time::Duration,
     options: Option<ConsumeOptions>,
 ) -> Result<Vec<BrokerMessage<T>>, BroccoliError>
 ```
@@ -266,8 +266,8 @@ The name of the topic to consume from
 The maximum number of messages to consume
 </ParamField>
 
-<ParamField name="timeout" type="Duration" required>
-The maximum time to wait for messages
+<ParamField name="timeout" type="time::Duration" required>
+The maximum time to wait for messages (from the `time` crate)
 </ParamField>
 
 <ParamField name="options" type="Option<ConsumeOptions>">
@@ -279,12 +279,12 @@ Optional consumer configuration
 **Example:**
 
 ```rust
-use std::time::Duration;
+use time::Duration;
 
 let messages = queue.consume_batch::<Task>(
     "tasks",
     10,
-    Duration::from_secs(5),
+    Duration::seconds(5),
     None
 ).await?;
 println!("Consumed {} messages", messages.len());
